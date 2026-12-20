@@ -27,18 +27,9 @@ enum State {
     Hash,
     /// After `ESC % * + - . /`: one more byte belongs to the sequence.
     EscapeIgnore,
-    /// Inside a GNU readline ignore marker (`\[` ... `\]`): bytes are
-    /// consumed without rendering. Starship's bash integration emits
-    /// these around every non-printing run in `PS1`; when the prompt
-    /// bytes reach the terminal outside readline's redisplay path
-    /// (first draw, subshells, `starship prompt` in scripts) they must
-    /// not render literally. The closing `\]` ends the marker; a CAN
-    /// also aborts it.
-    ReadlineIgnore,
-    /// Saw `\` in Ground, waiting to see whether `[` follows.
+    /// Saw `\` in Ground, waiting to see whether `[` (open marker) or
+    /// `]` (close marker) follows. See `in_readline_ignore`.
     ReadlineBackslash,
-    /// Inside a marker, saw `\`: waiting for the closing `]`.
-    ReadlineBackslashEnd,
 }
 
 /// Bounded VT-style byte parser. It accepts arbitrary PTY chunk boundaries,
@@ -65,6 +56,14 @@ pub struct VtParser {
     g0_dec_special: bool,
     g1_dec_special: bool,
     use_g1: bool,
+    /// Inside a GNU readline ignore marker (`\[` ... `\]`). Starship's
+    /// bash integration wraps every non-printing run in these markers in
+    /// `PS1`; the escape sequences *inside* must still take effect,
+    /// only the literal `\[`/`\]` markers are consumed. When prompt
+    /// bytes reach the terminal outside readline's redisplay path
+    /// (first draw, subshells, `starship prompt` in scripts) rendering
+    /// them literally would garble the prompt.
+    in_readline_ignore: bool,
 }
 
 impl Default for VtParser {
@@ -95,6 +94,7 @@ impl VtParser {
             g0_dec_special: false,
             g1_dec_special: false,
             use_g1: false,
+            in_readline_ignore: false,
         }
     }
 
@@ -123,30 +123,33 @@ impl VtParser {
         match self.state {
             State::Ground => self.ground(terminal, byte),
             State::ReadlineBackslash => match byte {
-                b'[' => self.state = State::ReadlineIgnore,
-                0x18 | 0x1a => self.state = State::Ground,
-                _ => {
-                    // Not a marker after all: the backslash was literal.
+                b'[' => {
+                    // Open marker: consume it, set the flag. Escape
+                    // sequences that follow are processed normally by
+                    // Ground (only printables are suppressed).
+                    self.in_readline_ignore = true;
                     self.state = State::Ground;
-                    terminal.put_char('\\');
+                }
+                b']' => {
+                    // Close marker: consume it, clear the flag.
+                    self.in_readline_ignore = false;
+                    self.state = State::Ground;
+                }
+                0x18 | 0x1a => {
+                    self.in_readline_ignore = false;
+                    self.state = State::Ground;
+                }
+                _ => {
+                    // Not a marker after all: the backslash was literal
+                    // (unless we are inside a marker, where a stray `\`
+                    // is marker content and stays suppressed).
+                    self.state = State::Ground;
+                    if !self.in_readline_ignore {
+                        terminal.put_char('\\');
+                    }
                     self.advance_byte(terminal, byte);
                 }
             },
-            State::ReadlineIgnore => match byte {
-                b'\\' => self.state = State::ReadlineBackslashEnd,
-                0x18 | 0x1a => self.state = State::Ground,
-                _ => {}
-            },
-            State::ReadlineBackslashEnd => {
-                self.state = if byte == b']' {
-                    State::Ground
-                } else if byte == b'\\' {
-                    // `\\` inside the marker: stay armed for `]`.
-                    State::ReadlineBackslashEnd
-                } else {
-                    State::ReadlineIgnore
-                };
-            }
             State::Escape => self.escape(terminal, byte),
             State::Csi => self.csi(terminal, byte),
             State::Osc => self.osc(terminal, byte),
@@ -298,6 +301,7 @@ impl VtParser {
             0x0d => terminal.carriage_return(),
             b'\\' => self.state = State::ReadlineBackslash,
             0x1b => self.state = State::Escape,
+            0x20..=0x7e if self.in_readline_ignore => {} // marker content: escapes above still apply
             0x20..=0x7e => {
                 let is_dec_special = if self.use_g1 {
                     self.g1_dec_special
@@ -307,6 +311,10 @@ impl VtParser {
                 terminal.put_char(map_dec_special(byte, is_dec_special));
             }
             0x7f => {}
+            0xc2..=0xdf if self.in_readline_ignore => {}
+            0xe0..=0xef if self.in_readline_ignore => {}
+            0xf0..=0xf4 if self.in_readline_ignore => {}
+            0x80..=0xbf | 0xf5..=0xff if self.in_readline_ignore => {}
             0xc2..=0xdf => self.start_utf8(byte, 2),
             0xe0..=0xef => self.start_utf8(byte, 3),
             0xf0..=0xf4 => self.start_utf8(byte, 4),

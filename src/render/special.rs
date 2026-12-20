@@ -140,6 +140,14 @@ pub(super) fn classify_special_glyph(ch: char) -> Option<SpecialGlyph> {
         '\u{e0b1}' => Some(SpecialGlyph::PowerlineRight { filled: false }),
         '\u{e0b2}' => Some(SpecialGlyph::PowerlineLeft { filled: true }),
         '\u{e0b3}' => Some(SpecialGlyph::PowerlineLeft { filled: false }),
+        // Rounded separators used by Starship powerline presets
+        // (U+E0B4 right-pointing, U+E0B5 its outline, U+E0B6/U+E0B7
+        // left-pointing): render with the same filled/outline shapes
+        // so they look right even in fonts without the glyphs.
+        '\u{e0b4}' => Some(SpecialGlyph::PowerlineRight { filled: true }),
+        '\u{e0b5}' => Some(SpecialGlyph::PowerlineRight { filled: false }),
+        '\u{e0b6}' => Some(SpecialGlyph::PowerlineLeft { filled: true }),
+        '\u{e0b7}' => Some(SpecialGlyph::PowerlineLeft { filled: false }),
         _ => None,
     }
 }

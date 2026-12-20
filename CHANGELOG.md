@@ -8,10 +8,14 @@ on GitHub from those eras.
 ## Unreleased
 
 - Fixed Starship prompts rendering literal `\[`/`\]` readline
-  ignore-markers: the parser now consumes `\[ … \]` spans in Ground
-  without rendering them (literal backslashes still render), and the
-  PTY environment advertises `TERM_PROGRAM=vexterm`. Regression test
-  feeds a real-shaped prompt through the parser.
+  ignore-markers: the parser now consumes `\[ … \]` markers in Ground
+  without rendering them, while escape sequences *inside* the markers
+  still apply (they carry the segment colors); literal backslashes
+  not starting a marker still render. The PTY environment also
+  advertises `TERM_PROGRAM=vexterm`. Regression tests cover marker
+  stripping, inner-escape colors, and literal backslashes.
+- Rounded powerline separators U+E0B4–U+E0B7 (Starship powerline
+  presets) now render procedurally like U+E0B0–U+E0B3.
 
 ## 0.3.1
 
