@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # vexterm release automation.
 #
-# Usage: scripts/release.sh [--patch|--minor|--major] [--dry-run]
+# Usage: scripts/release.sh [--dry-run]
 #
-# Bumps the version (patch by default), updates Cargo.toml + Cargo.lock,
+# Patch releases only: every release bumps Z by 1 from the last tag
+# (v0.3.0 -> v0.3.1 -> v0.3.2 -> ...). No --minor/--major. Updates
+# Cargo.toml + Cargo.lock,
 # PKGBUILD (pkgver, pkgrel=1, _commit pin), and CHANGELOG.md, commits,
 # tags vX.Y.Z, pushes branch + tag, refreshes ~/bin/vexterm, and syncs
 # the PKGBUILD copy in ~/Downloads/Rust/vexterm/.
@@ -16,32 +18,28 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-BUMP=patch
 DRY_RUN=0
 for arg in "$@"; do
   case "$arg" in
-    --patch) BUMP=patch ;;
-    --minor) BUMP=minor ;;
-    --major) BUMP=major ;;
     --dry-run) DRY_RUN=1 ;;
+    --patch|--minor|--major)
+      echo "error: $arg has been removed; releases are patch-only (Z+1 from the last tag)" >&2
+      exit 2 ;;
     *) echo "unknown arg: $arg" >&2; exit 2 ;;
   esac
 done
 
 run() { if [ "$DRY_RUN" = 1 ]; then echo "+ $*"; else "$@"; fi; }
 
-# --- current version from Cargo.toml ---
-CUR=$(sed -n 's/^version = "\([0-9][0-9.]*\)"/\1/p' Cargo.toml | head -1)
-[ -n "$CUR" ] || { echo "could not read version from Cargo.toml" >&2; exit 1; }
-IFS=. read -r MAJ MIN PAT <<<"$CUR"
-case "$BUMP" in
-  patch) PAT=$((PAT + 1)) ;;
-  minor) MIN=$((MIN + 1)); PAT=0 ;;
-  major) MAJ=$((MAJ + 1)); MIN=0; PAT=0 ;;
-esac
-NEW="$MAJ.$MIN.$PAT"
+# --- next version: last tag's patch + 1 (e.g. v0.3.0 -> 0.3.1) ---
+LAST_TAG=$(git tag -l 'v*.*.*' --sort=-v:refname | head -1)
+[ -n "$LAST_TAG" ] || { echo "no existing vX.Y.Z tag to bump from" >&2; exit 1; }
+BASE="${LAST_TAG#v}"
+IFS=. read -r MAJ MIN PAT <<<"$BASE"
+NEW="$MAJ.$MIN.$((PAT + 1))"
 TAG="v$NEW"
-echo "release: $CUR -> $NEW (tag $TAG, bump=$BUMP, dry_run=$DRY_RUN)"
+CUR=$(sed -n 's/^version = "\([0-9][0-9.]*\)"/\1/p' Cargo.toml | head -1)
+echo "release: $CUR -> $NEW (tag $TAG, from $LAST_TAG, dry_run=$DRY_RUN)"
 
 git rev-parse -q --verify "refs/tags/$TAG" >/dev/null \
   && { echo "tag $TAG already exists" >&2; exit 1; }
