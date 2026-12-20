@@ -875,3 +875,39 @@ fn surface_resize_damages_full_frame_including_slack() {
     );
     check_frame(&frame3, w3, h3);
 }
+
+#[test]
+fn force_full_damage_after_expose_reuploads_everything() {
+    // Regression (rwm refresh -> dark surface): after the WM/compositor
+    // re-exposes the window, an unchanged frame must still upload the
+    // full height, or damage-tracking compositors keep showing the
+    // discarded (black) region.
+    let Ok(mut renderer) = Renderer::new(None) else {
+        return;
+    };
+    let term = Terminal::new(10, 3);
+    let (cell_w, cell_h) = renderer.cell_size();
+    let border = config::BORDER_PX;
+    let (width, height) = (cell_w * 10 + border * 2, cell_h * 3 + border * 2);
+    let mut frame = vec![0u32; width * height];
+    let _ = renderer.render(&term, &mut frame, width, height, None, None, true);
+    // Unchanged frame: damage is at most the cursor band.
+    let steady = renderer.render(&term, &mut frame, width, height, None, None, true);
+    assert!(
+        steady.len() <= 1,
+        "steady frame should damage at most cursor: {steady:?}"
+    );
+    // Expose (uncover/restack): next frame must re-upload everything.
+    renderer.force_full_damage();
+    let exposed = renderer.render(&term, &mut frame, width, height, None, None, true);
+    assert!(
+        exposed.contains(&(0, height)),
+        "post-expose frame must damage full height: {exposed:?}"
+    );
+    // And it settles back to steady-state damage afterwards.
+    let after = renderer.render(&term, &mut frame, width, height, None, None, true);
+    assert!(
+        after.len() <= 1,
+        "frame after expose should settle: {after:?}"
+    );
+}

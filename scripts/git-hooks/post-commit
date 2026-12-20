@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# vexterm post-commit hook: keep PKGBUILD in sync automatically.
+#
+# After every commit:
+#   * bump pkgrel by 1 (unless this commit already is the pin commit),
+#   * re-pin _commit to the new HEAD,
+#   * amend the PKGBUILD change into a follow-up commit is avoided by
+#     creating a tiny second commit -- history stays: feature, then
+#     "PKGBUILD: pin _commit...". Skip by setting VEXTERM_SKIP_HOOK=1.
+#
+# Install: git config core.hooksPath scripts/git-hooks
+set -uo pipefail
+
+[ "${VEXTERM_SKIP_HOOK:-}" = "1" ] && exit 0
+
+cd "$(git rev-parse --show-toplevel)" || exit 0
+[ -f PKGBUILD ] || exit 0
+
+HEAD_COMMIT=$(git rev-parse HEAD)
+HEAD_MSG=$(git log -1 --format=%s)
+case "$HEAD_MSG" in
+  "PKGBUILD:"*) exit 0 ;;  # already a pin commit; nothing to do
+esac
+
+CURRENT_PIN=$(sed -n 's/^_commit=//p' PKGBUILD | head -1)
+CURRENT_REL=$(sed -n 's/^pkgrel=//p' PKGBUILD | head -1)
+if [ "$CURRENT_PIN" = "$HEAD_COMMIT" ]; then
+  exit 0  # already pinned to HEAD
+fi
+
+# Don't churn pkgrel for release commits (scripts/release.sh owns it).
+case "$HEAD_MSG" in
+  "Release "?"."*"."*) NEXT_REL=1 ;;
+  *) NEXT_REL=$((CURRENT_REL + 1)) ;;
+esac
+
+sed -i "s/^_commit=.*/_commit=$HEAD_COMMIT/" PKGBUILD
+sed -i "s/^pkgrel=.*/pkgrel=$NEXT_REL/" PKGBUILD
+bash -n PKGBUILD || { git checkout -- PKGBUILD; exit 0; }
+
+git add PKGBUILD
+if ! git diff --cached --quiet; then
+  git commit -q -m "PKGBUILD: pin _commit to ${HEAD_COMMIT:0:7}, pkgrel $NEXT_REL" \
+    || git reset -q HEAD -- PKGBUILD
+  mkdir -p "$HOME/Downloads/Rust/vexterm"
+  cp PKGBUILD "$HOME/Downloads/Rust/vexterm/PKGBUILD" 2>/dev/null || true
+fi
+exit 0

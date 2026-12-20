@@ -416,8 +416,25 @@ impl ApplicationHandler<UiEvent> for VextermApp {
                     window.set_title(&title);
                 }
             }
+            WindowEvent::Occluded(false) => {
+                // Just became visible: the compositor needs a fresh
+                // full upload of the exposed region (see
+                // Renderer::force_full_damage). Occluded(true) needs
+                // nothing - we simply stop being drawn.
+                self.renderer.force_full_damage();
+                self.request_redraw();
+            }
+            WindowEvent::Occluded(true) => {}
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
+                if focused {
+                    // Workspace switches/restacks can re-expose the
+                    // window without an Occluded flip (X11): force a
+                    // full upload so a damage-tracking compositor
+                    // refreshes the exposed region instead of leaving
+                    // it dark (see Renderer::force_full_damage).
+                    self.renderer.force_full_damage();
+                }
                 if self.terminal.focus_reporting() {
                     self.write_child(if focused {
                         b"\x1b[I".to_vec()

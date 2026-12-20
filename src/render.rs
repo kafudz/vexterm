@@ -439,6 +439,21 @@ impl Renderer {
         })
     }
 
+    /// Forgets the previous frame's damage baseline: the next
+    /// `render()` reports full-height damage. Used when the window is
+    /// re-exposed (uncovered/restacked by the WM/compositor): the X
+    /// server has already discarded the exposed region's contents,
+    /// and without a full re-upload a damage-tracking compositor
+    /// (e.g. rwm's) keeps showing stale/black pixmap pixels there
+    /// even though our own frame is unchanged.
+    pub fn force_full_damage(&mut self) {
+        self.prev_surface_size = (usize::MAX, usize::MAX);
+        self.prev_frame_background = None;
+        self.prev_cursor_row = None;
+        self.prev_sixel_spans.clear();
+        self.row_hashes.iter_mut().for_each(|h| *h = None);
+    }
+
     pub fn cell_size(&self) -> (usize, usize) {
         (self.cell_width, self.cell_height)
     }
