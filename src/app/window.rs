@@ -116,34 +116,17 @@ impl VextermApp {
                 panic_payload(&payload)
             );
         }
-        // Present only damaged bands when the frame rendered; any
-        // backend rejection falls back to a full present so output is
-        // never silently lost.
-        let presented = if render_ok && !damage.is_empty() && self.ime_preedit.is_none() {
-            let rects: Vec<softbuffer::Rect> = damage
-                .iter()
-                .filter_map(|&(y0, y1)| {
-                    let h = y1
-                        .saturating_sub(y0)
-                        .min(height.saturating_sub(y0.min(height)));
-                    let w = std::num::NonZeroU32::new(width as u32)?;
-                    let h = std::num::NonZeroU32::new(h as u32)?;
-                    Some(softbuffer::Rect {
-                        x: 0,
-                        y: y0.min(height) as u32,
-                        width: w,
-                        height: h,
-                    })
-                })
-                .collect();
-            if rects.is_empty() {
-                Ok(())
-            } else {
-                buffer.present_with_damage(&rects)
-            }
-        } else {
-            buffer.present()
-        };
+        // Always present the full frame. Partial (damage-rect)
+        // presents rely on every backend/compositor copying exactly
+        // the rects we claim changed; with rwm's damage compositor a
+        // scroll can leave a one-row-shifted stale copy of the row
+        // above (segment-colored slab under the new prompt). Redraws
+        // are already coalesced to ~60 Hz, so a full upload per frame
+        // is cheap and removes that whole failure class. `damage` is
+        // still computed (row-cache reuse depends on the same hashes)
+        // but no longer drives presentation.
+        let _ = (&damage, render_ok);
+        let presented = buffer.present();
         if let Err(error) = presented {
             eprintln!("vexterm: could not present frame: {error}");
         }

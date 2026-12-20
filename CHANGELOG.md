@@ -5,6 +5,15 @@ History note: this project was renamed twice — `st-rs` (0.1.x) →
 continuous across the renames; tags `v0.1.0`/`v0.2.0`/`v0.3.0` exist
 on GitHub from those eras.
 
+## Unreleased
+
+- Fixed stale segment-colored slab under the prompt after a
+  `cd`/scroll with damage-tracking compositors (rwm): partial
+  damage-rect presents could leave a one-row-shifted copy of the
+  previous row on screen. Frames are now always presented in full
+  (redraws are already coalesced to ~60 Hz); damage bands are still
+  computed for the row cache.
+
 ## 0.3.2
 
 - Fixed Starship prompts rendering literal `\[`/`\]` readline
