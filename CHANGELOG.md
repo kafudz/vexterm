@@ -5,7 +5,7 @@ History note: this project was renamed twice — `st-rs` (0.1.x) →
 continuous across the renames; tags `v0.1.0`/`v0.2.0`/`v0.3.0` exist
 on GitHub from those eras.
 
-## Unreleased
+## 0.3.4
 
 - Powerline separators U+E0B4/U+E0B6 (Starship presets) now draw as
   rounded wedges with an elliptical profile and blunt pill tip

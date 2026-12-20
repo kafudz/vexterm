@@ -1,6 +1,6 @@
 [package]
 name = "vexterm"
-version = "0.3.3"
+version = "0.3.4"
 edition = "2021"
 rust-version = "1.82"
 description = "A small Rust terminal emulator inspired by suckless st (no unsafe code in this crate)"
