@@ -280,10 +280,11 @@ fn classifies_dec_and_unicode_box_drawing_glyphs() {
         classify_special_glyph('\u{e0a0}'),
         Some(SpecialGlyph::PowerlineBranch)
     );
-    // Rounded Starship separators (E0B4-E0B7) classify like E0B0-E0B3.
+    // Rounded Starship separators (E0B4-E0B7): elliptical wedge
+    // profile (filled), outline variants reuse the triangle outline.
     assert_eq!(
         classify_special_glyph('\u{e0b4}'),
-        Some(SpecialGlyph::PowerlineRight { filled: true })
+        Some(SpecialGlyph::PowerlineRoundedRight)
     );
     assert_eq!(
         classify_special_glyph('\u{e0b5}'),
@@ -291,7 +292,7 @@ fn classifies_dec_and_unicode_box_drawing_glyphs() {
     );
     assert_eq!(
         classify_special_glyph('\u{e0b6}'),
-        Some(SpecialGlyph::PowerlineLeft { filled: true })
+        Some(SpecialGlyph::PowerlineRoundedLeft)
     );
     assert_eq!(
         classify_special_glyph('\u{e0b7}'),

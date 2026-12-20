@@ -18,7 +18,10 @@ pub(super) enum BoxStroke {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SpecialGlyph {
-    Box { connections: u8, stroke: BoxStroke },
+    Box {
+        connections: u8,
+        stroke: BoxStroke,
+    },
     UpperHalf,
     UpperEighth,
     LowerEighths(u8),
@@ -27,10 +30,20 @@ pub(super) enum SpecialGlyph {
     RightEighth,
     Shade(u8),
     Quadrants(u8),
-    Diagonal { rising: bool },
+    Diagonal {
+        rising: bool,
+    },
     PowerlineBranch,
-    PowerlineRight { filled: bool },
-    PowerlineLeft { filled: bool },
+    PowerlineRight {
+        filled: bool,
+    },
+    PowerlineLeft {
+        filled: bool,
+    },
+    /// Rounded wedge (U+E0B4/E0B6): elliptical leading edge instead of
+    /// the straight triangle of E0B0/E0B2, matching Starship presets.
+    PowerlineRoundedRight,
+    PowerlineRoundedLeft,
     Braille(u8),
 }
 
@@ -140,13 +153,11 @@ pub(super) fn classify_special_glyph(ch: char) -> Option<SpecialGlyph> {
         '\u{e0b1}' => Some(SpecialGlyph::PowerlineRight { filled: false }),
         '\u{e0b2}' => Some(SpecialGlyph::PowerlineLeft { filled: true }),
         '\u{e0b3}' => Some(SpecialGlyph::PowerlineLeft { filled: false }),
-        // Rounded separators used by Starship powerline presets
-        // (U+E0B4 right-pointing, U+E0B5 its outline, U+E0B6/U+E0B7
-        // left-pointing): render with the same filled/outline shapes
-        // so they look right even in fonts without the glyphs.
-        '\u{e0b4}' => Some(SpecialGlyph::PowerlineRight { filled: true }),
+        // Rounded separators (Starship powerline presets): elliptical
+        // wedge profile, not the straight E0B0..E0B3 triangle.
+        '\u{e0b4}' => Some(SpecialGlyph::PowerlineRoundedRight),
         '\u{e0b5}' => Some(SpecialGlyph::PowerlineRight { filled: false }),
-        '\u{e0b6}' => Some(SpecialGlyph::PowerlineLeft { filled: true }),
+        '\u{e0b6}' => Some(SpecialGlyph::PowerlineRoundedLeft),
         '\u{e0b7}' => Some(SpecialGlyph::PowerlineLeft { filled: false }),
         _ => None,
     }
@@ -380,6 +391,12 @@ pub(super) fn render_special_glyph(
         SpecialGlyph::PowerlineLeft { filled } => {
             draw_powerline(pixels, width, height, bounds, color, false, filled);
         }
+        SpecialGlyph::PowerlineRoundedRight => {
+            draw_powerline_rounded(pixels, width, height, bounds, color, true);
+        }
+        SpecialGlyph::PowerlineRoundedLeft => {
+            draw_powerline_rounded(pixels, width, height, bounds, color, false);
+        }
         SpecialGlyph::Braille(mask) => {
             draw_braille(pixels, width, height, bounds, color, mask);
         }
@@ -609,5 +626,50 @@ pub(super) fn draw_powerline(
                 color,
             );
         }
+    }
+}
+
+/// Filled rounded wedge (U+E0B4/U+E0B6): per-row width follows a
+/// half-ellipse, so the leading edge curves like the font glyph's
+/// pill cap instead of a straight diagonal.
+pub(super) fn draw_powerline_rounded(
+    pixels: &mut [u32],
+    width: usize,
+    height: usize,
+    bounds: GlyphBounds,
+    color: Rgb,
+    points_right: bool,
+) {
+    let GlyphBounds {
+        x,
+        y,
+        width: cell_width,
+        height: cell_height,
+    } = bounds;
+    if cell_width == 0 || cell_height == 0 {
+        return;
+    }
+    for row in 0..cell_height {
+        let t = ((row as f32 + 0.5) / cell_height as f32) * 2.0 - 1.0;
+        let frac = (1.0 - t * t).max(0.0).sqrt();
+        // Keep a minimum wedge (the glyph's tip is blunt, ~1/3 cell),
+        // and bias the row so the flat edge sits at the cell edge.
+        let row_width =
+            ((cell_width as f32 * (0.35 + 0.65 * frac)).round() as usize).clamp(1, cell_width);
+        let row_x = if points_right {
+            x
+        } else {
+            x.saturating_add(cell_width.saturating_sub(row_width))
+        };
+        draw_rect(
+            pixels,
+            width,
+            height,
+            row_x,
+            y.saturating_add(row),
+            row_width,
+            1,
+            color,
+        );
     }
 }
