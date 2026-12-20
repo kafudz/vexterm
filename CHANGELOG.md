@@ -5,7 +5,7 @@ History note: this project was renamed twice — `st-rs` (0.1.x) →
 continuous across the renames; tags `v0.1.0`/`v0.2.0`/`v0.3.0` exist
 on GitHub from those eras.
 
-## 0.3.0
+## Unreleased
 
 Breaking rename from `strust` to `vexterm` — not drop-in compatible
 with `strust` packages/shims using the old names.
