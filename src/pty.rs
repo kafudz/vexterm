@@ -111,6 +111,7 @@ impl PtySession {
         let mut command = CommandBuilder::new(program);
         command.args(args);
         command.env("TERM", config::TERM);
+        command.env("TERM_PROGRAM", config::APP_NAME);
         command.env("COLORTERM", "truecolor");
 
         let mut reader = pair.master.try_clone_reader()?;
