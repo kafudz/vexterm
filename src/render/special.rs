@@ -306,28 +306,36 @@ pub(super) fn render_special_glyph(
             );
         }
         SpecialGlyph::Shade(level) => {
-            let threshold = match level {
+            // U+2591..2593 are 25% / 50% / 75% coverage. Blend the
+            // foreground over whatever the cell background already put in
+            // the frame, uniformly across the cell, as kitty/ghostty/foot do.
+            // (A position-based stipple whose period is wider than a cell
+            // collapses into a diagonal wedge, which broke the `░▒▓` lead-in
+            // of Starship presets such as tokyo-night.)
+            let alpha: u32 = match level {
                 1 => 64,
                 2 => 128,
                 _ => 192,
             };
+            let inverse = 255 - alpha;
+            let mix = |dst: u32, src: u8| (dst * inverse + u32::from(src) * alpha + 127) / 255;
             let right = x.saturating_add(cell_width).min(width);
             let bottom = y.saturating_add(cell_height).min(height);
-            let packed = color.packed();
             for py in y.min(height)..bottom {
                 let Some(row_start) = py.checked_mul(width) else {
                     continue;
                 };
                 for px in x.min(width)..right {
-                    let pattern =
-                        (px.saturating_mul(3).saturating_add(py.saturating_mul(5)) % 256) as u8;
-                    if pattern < threshold {
-                        if let Some(index) = row_start.checked_add(px) {
-                            if let Some(pixel) = pixels.get_mut(index) {
-                                *pixel = packed;
-                            }
-                        }
-                    }
+                    let Some(pixel) = row_start
+                        .checked_add(px)
+                        .and_then(|index| pixels.get_mut(index))
+                    else {
+                        continue;
+                    };
+                    let r = mix((*pixel >> 16) & 0xff, color.r);
+                    let g = mix((*pixel >> 8) & 0xff, color.g);
+                    let b = mix(*pixel & 0xff, color.b);
+                    *pixel = Rgb::new(r as u8, g as u8, b as u8).packed();
                 }
             }
         }

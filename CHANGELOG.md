@@ -5,6 +5,21 @@ History note: this project was renamed twice — `st-rs` (0.1.x) →
 continuous across the renames; tags `v0.1.0`/`v0.2.0`/`v0.3.0` exist
 on GitHub from those eras.
 
+## Unreleased
+
+- Fixed the `░▒▓` lead-in of Starship presets (tokyo-night and others)
+  rendering as a diagonal wedge: shade glyphs U+2591..2593 are now drawn
+  as uniform 25% / 50% / 75% blends of the foreground over the cell
+  background instead of a position-based stipple whose period was wider
+  than a cell.
+- Fixed readline ignore-marker handling hiding ordinary output: `\[ ... \]`
+  in program output (regexes, LaTeX, markdown) used to be swallowed, and an
+  unterminated `\[` suppressed every later character on screen (including
+  the prompt). Only `\[` immediately followed by an escape sequence and the
+  matching `\]` are consumed now; text is never suppressed. Regression
+  tests cover chunk-split markers, literal `\[`/`\]`, and unterminated
+  markers.
+
 ## 0.3.4
 
 - Powerline separators U+E0B4/U+E0B6 (Starship presets) now draw as

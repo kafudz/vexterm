@@ -341,10 +341,18 @@ fn software_renderer_handles_powerline_and_block_glyphs() {
             },
             color
         ));
-        assert!(
-            pixels.contains(&color.packed()),
-            "glyph {glyph:?} produced no pixels"
-        );
+        if matches!(glyph, '░' | '▒' | '▓') {
+            // Shades are blended over the background, not solid fg pixels.
+            assert!(
+                pixels.iter().any(|&px| px != 0),
+                "glyph {glyph:?} produced no pixels"
+            );
+        } else {
+            assert!(
+                pixels.contains(&color.packed()),
+                "glyph {glyph:?} produced no pixels"
+            );
+        }
     }
 }
 
@@ -485,8 +493,72 @@ fn shade_rendering_clips_to_the_pixel_surface() {
         },
         color,
     ));
-    assert!(pixels.contains(&color.packed()));
+    // Only the 2x2 overlap with the surface is touched, and it is blended
+    // (75%) over the zeroed background rather than overwritten.
+    let blended = Rgb::new(8, 15, 23).packed();
+    assert_eq!(pixels.iter().filter(|&&px| px == blended).count(), 4);
+    assert_eq!(pixels.iter().filter(|&&px| px != 0).count(), 4);
     assert_eq!(pixels.len(), 64);
+}
+
+#[test]
+fn shade_glyphs_blend_uniformly_across_the_whole_cell() {
+    // Regression: the Tokyo Night Starship preset starts with `░▒▓`. The old
+    // position-based stipple had a period wider than a cell, so each shade
+    // cell came out as one big diagonal wedge instead of an even tint.
+    let background = Rgb::new(26, 27, 38);
+    let foreground = Rgb::new(163, 174, 210);
+    let (cell_w, cell_h) = (10, 21);
+    let mut last_red = background.r;
+    for (glyph, alpha) in [('░', 64_u32), ('▒', 128), ('▓', 192)] {
+        // Place the cell at an offset that is not a multiple of anything
+        // special, and surround it with background to catch spill-over.
+        let (w, h) = (cell_w * 3, cell_h * 2);
+        let mut pixels = vec![background.packed(); w * h];
+        assert!(render_special_glyph(
+            glyph,
+            &mut pixels,
+            w,
+            h,
+            GlyphBounds {
+                x: cell_w + 3,
+                y: 7,
+                width: cell_w,
+                height: cell_h
+            },
+            foreground,
+        ));
+        let mix = |dst: u8, src: u8| {
+            ((u32::from(dst) * (255 - alpha) + u32::from(src) * alpha + 127) / 255) as u8
+        };
+        let expected = Rgb::new(
+            mix(background.r, foreground.r),
+            mix(background.g, foreground.g),
+            mix(background.b, foreground.b),
+        )
+        .packed();
+        for py in 0..h {
+            for px in 0..w {
+                let inside = (cell_w + 3..cell_w + 3 + cell_w).contains(&px)
+                    && (7..7 + cell_h).contains(&py);
+                let pixel = pixels[py * w + px];
+                if inside {
+                    assert_eq!(
+                        pixel, expected,
+                        "{glyph} pixel ({px},{py}) is not an even tint"
+                    );
+                } else {
+                    assert_eq!(pixel, background.packed(), "{glyph} spilled to ({px},{py})");
+                }
+            }
+        }
+        let red = ((expected >> 16) & 0xff) as u8;
+        assert!(
+            red > last_red,
+            "{glyph} must be lighter than the previous shade"
+        );
+        last_red = red;
+    }
 }
 
 #[test]

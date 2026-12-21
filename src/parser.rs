@@ -30,6 +30,9 @@ enum State {
     /// Saw `\` in Ground, waiting to see whether `[` (open marker) or
     /// `]` (close marker) follows. See `in_readline_ignore`.
     ReadlineBackslash,
+    /// Saw `\[` in Ground: it is a readline open marker only if an ESC
+    /// comes next (Starship wraps every escape sequence, nothing else).
+    ReadlineOpen,
 }
 
 /// Bounded VT-style byte parser. It accepts arbitrary PTY chunk boundaries,
@@ -56,13 +59,14 @@ pub struct VtParser {
     g0_dec_special: bool,
     g1_dec_special: bool,
     use_g1: bool,
-    /// Inside a GNU readline ignore marker (`\[` ... `\]`). Starship's
-    /// bash integration wraps every non-printing run in these markers in
-    /// `PS1`; the escape sequences *inside* must still take effect,
-    /// only the literal `\[`/`\]` markers are consumed. When prompt
-    /// bytes reach the terminal outside readline's redisplay path
-    /// (first draw, subshells, `starship prompt` in scripts) rendering
-    /// them literally would garble the prompt.
+    /// Between a GNU readline open marker (`\[`, immediately followed by
+    /// an escape sequence) and its close marker (`\]`). Starship's bash
+    /// integration wraps every non-printing run in these markers in `PS1`;
+    /// when prompt bytes reach the terminal outside readline's redisplay
+    /// path (first draw, subshells, `starship prompt` in scripts) rendering
+    /// the markers literally would garble the prompt. Only the marker
+    /// tokens are consumed: text is never hidden, and `\[`/`\]` that do not
+    /// wrap an escape sequence (LaTeX, regexes, markdown) print normally.
     in_readline_ignore: bool,
 }
 
@@ -123,33 +127,35 @@ impl VtParser {
         match self.state {
             State::Ground => self.ground(terminal, byte),
             State::ReadlineBackslash => match byte {
-                b'[' => {
-                    // Open marker: consume it, set the flag. Escape
-                    // sequences that follow are processed normally by
-                    // Ground (only printables are suppressed).
-                    self.in_readline_ignore = true;
-                    self.state = State::Ground;
-                }
-                b']' => {
-                    // Close marker: consume it, clear the flag.
-                    self.in_readline_ignore = false;
-                    self.state = State::Ground;
-                }
-                0x18 | 0x1a => {
+                b'[' => self.state = State::ReadlineOpen,
+                b']' if self.in_readline_ignore => {
+                    // Close marker of a wrapped escape sequence.
                     self.in_readline_ignore = false;
                     self.state = State::Ground;
                 }
                 _ => {
-                    // Not a marker after all: the backslash was literal
-                    // (unless we are inside a marker, where a stray `\`
-                    // is marker content and stays suppressed).
+                    // Not a marker: the backslash is literal text.
+                    self.in_readline_ignore = false;
                     self.state = State::Ground;
-                    if !self.in_readline_ignore {
-                        terminal.put_char('\\');
-                    }
+                    self.put_ascii(terminal, b'\\');
                     self.advance_byte(terminal, byte);
                 }
             },
+            State::ReadlineOpen => {
+                if byte == 0x1b {
+                    // `\[` + ESC: a real open marker. Drop the marker and
+                    // let the escape sequence apply (it carries the colors).
+                    self.in_readline_ignore = true;
+                    self.state = State::Escape;
+                } else {
+                    // Plain `\[` text (e.g. a regex or LaTeX): print it.
+                    self.in_readline_ignore = false;
+                    self.state = State::Ground;
+                    self.put_ascii(terminal, b'\\');
+                    self.put_ascii(terminal, b'[');
+                    self.advance_byte(terminal, byte);
+                }
+            }
             State::Escape => self.escape(terminal, byte),
             State::Csi => self.csi(terminal, byte),
             State::Osc => self.osc(terminal, byte),
@@ -284,7 +290,22 @@ impl VtParser {
         }
     }
 
+    /// Prints one ASCII byte through the active G0/G1 charset mapping.
+    fn put_ascii(&mut self, terminal: &mut Terminal, byte: u8) {
+        let is_dec_special = if self.use_g1 {
+            self.g1_dec_special
+        } else {
+            self.g0_dec_special
+        };
+        terminal.put_char(map_dec_special(byte, is_dec_special));
+    }
+
     fn ground(&mut self, terminal: &mut Terminal, byte: u8) {
+        // Anything other than another escape sequence or the close marker
+        // ends a readline-ignore run, so a stray `\]` later is just text.
+        if self.in_readline_ignore && byte >= 0x20 && byte != 0x1b && byte != b'\\' {
+            self.in_readline_ignore = false;
+        }
         match byte {
             0x00 | 0x07 => {}            // NUL, bell
             0x0e => self.use_g1 = true,  // SO: invoke G1 into GL
@@ -301,20 +322,8 @@ impl VtParser {
             0x0d => terminal.carriage_return(),
             b'\\' => self.state = State::ReadlineBackslash,
             0x1b => self.state = State::Escape,
-            0x20..=0x7e if self.in_readline_ignore => {} // marker content: escapes above still apply
-            0x20..=0x7e => {
-                let is_dec_special = if self.use_g1 {
-                    self.g1_dec_special
-                } else {
-                    self.g0_dec_special
-                };
-                terminal.put_char(map_dec_special(byte, is_dec_special));
-            }
+            0x20..=0x7e => self.put_ascii(terminal, byte),
             0x7f => {}
-            0xc2..=0xdf if self.in_readline_ignore => {}
-            0xe0..=0xef if self.in_readline_ignore => {}
-            0xf0..=0xf4 if self.in_readline_ignore => {}
-            0x80..=0xbf | 0xf5..=0xff if self.in_readline_ignore => {}
             0xc2..=0xdf => self.start_utf8(byte, 2),
             0xe0..=0xef => self.start_utf8(byte, 3),
             0xf0..=0xf4 => self.start_utf8(byte, 4),
@@ -1143,5 +1152,71 @@ mod tests {
         term.move_cursor(0, 0);
         term.tab();
         assert_eq!(term.cursor(), (19, 0));
+    }
+
+    fn row_text(term: &Terminal, row: usize) -> String {
+        term.line(row)
+            .unwrap()
+            .iter()
+            .map(|cell| cell.ch)
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    }
+
+    #[test]
+    fn readline_markers_around_escapes_are_consumed_and_colors_apply() {
+        // What Starship's bash prompt looks like when it reaches the
+        // terminal outside readline: every escape wrapped in `\[ \]`.
+        let mut term = Terminal::new(40, 2);
+        let mut parser = VtParser::new();
+        parser.advance(&mut term, b"\\[\x1b[38;2;163;174;210m\\]ab\\[\x1b[0m\\]c");
+        assert_eq!(row_text(&term, 0), "abc");
+        let line = term.line(0).unwrap();
+        assert_eq!(
+            line[0].style.fg,
+            crate::terminal::Color::Rgb(crate::terminal::Rgb::new(163, 174, 210)),
+            "escape inside the markers must still take effect"
+        );
+        assert_eq!(line[2].style.fg, crate::terminal::Color::DefaultFg);
+    }
+
+    #[test]
+    fn readline_markers_split_across_chunks_still_work() {
+        let mut term = Terminal::new(40, 2);
+        let mut parser = VtParser::new();
+        for chunk in [&b"\\"[..], b"[", b"\x1b[1", b"m", b"\\", b"]", b"x"] {
+            parser.advance(&mut term, chunk);
+        }
+        assert_eq!(row_text(&term, 0), "x");
+        assert!(term.line(0).unwrap()[0].style.bold);
+    }
+
+    #[test]
+    fn literal_backslash_brackets_in_ordinary_text_are_never_hidden() {
+        // Regression: `\[ ... \]` used to swallow everything between the
+        // markers (and an unterminated `\[` hid all later output).
+        let mut term = Terminal::new(60, 6);
+        let mut parser = VtParser::new();
+        parser.advance(&mut term, b"re: \\[a-z\\]+ ok\r\n");
+        parser.advance(&mut term, b"tex: \\[ x^2 \\] end\r\n");
+        parser.advance(&mut term, b"open: \\[ oops\r\n");
+        parser.advance(&mut term, b"next line is visible\r\n");
+        parser.advance(&mut term, b"lone: \\] and \\x and \\\\[\r\n");
+        assert_eq!(row_text(&term, 0), "re: \\[a-z\\]+ ok");
+        assert_eq!(row_text(&term, 1), "tex: \\[ x^2 \\] end");
+        assert_eq!(row_text(&term, 2), "open: \\[ oops");
+        assert_eq!(row_text(&term, 3), "next line is visible");
+        assert_eq!(row_text(&term, 4), "lone: \\] and \\x and \\\\[");
+    }
+
+    #[test]
+    fn unterminated_readline_open_marker_does_not_hide_following_text() {
+        let mut term = Terminal::new(40, 2);
+        let mut parser = VtParser::new();
+        parser.advance(&mut term, b"\\[\x1b[31mred then plain \\] text");
+        // The open marker was real (ESC followed), but the missing close
+        // marker must not suppress the text that follows.
+        assert_eq!(row_text(&term, 0), "red then plain \\] text");
     }
 }
