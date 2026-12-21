@@ -111,7 +111,7 @@ jobs:
             echo "--- workspace packages ---"; find "$0" -name "*.pkg.tar.zst" 2>/dev/null | head -20
           ' "$GITHUB_WORKSPACE"
           mkdir -p dist
-          cp -v "$GITHUB_WORKSPACE"/pkgdest/*.pkg.tar.zst dist/
+          cp -v "$GITHUB_WORKSPACE"/pkgdest/*.pkg.tar.* dist/
           cp -v PKGBUILD dist/PKGBUILD
           ls -la dist/
 
