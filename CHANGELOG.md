@@ -1,9 +1,16 @@
 # Changelog
 
-History note: this project was renamed twice — `st-rs` (0.1.x) →
-`strust` (0.1.1–0.2.0) → `vexterm` (0.3.0). Version numbers are
-continuous across the renames; tags `v0.1.0`/`v0.2.0`/`v0.3.0` exist
-on GitHub from those eras.
+## How to read the version history
+
+This repository's imported history begins at a tree whose embedded
+version was **0.1.1** (under the `st-rs` name, then renamed in-tree).
+There is **no `v0.1.1` tag in this repository**; the first tag here,
+`v0.1.0`, points at a `strust`-named tree whose embedded
+`Cargo.toml`/`PKGBUILD` version is `0.1.1`. The sections below follow
+the tags actually present on GitHub, and features that predate the
+import are collected under “Since the reviewed 0.1.1 baseline”
+instead of being attributed to a tagged release that does not exist
+here.
 
 ## Unreleased
 
@@ -20,14 +27,17 @@ on GitHub from those eras.
   tests cover chunk-split markers, literal `\[`/`\]`, and unterminated
   markers.
 
-## 0.3.4
+## 0.3.4 (tag `v0.3.4`)
 
 - Powerline separators U+E0B4/U+E0B6 (Starship presets) now draw as
   rounded wedges with an elliptical profile and blunt pill tip
   instead of straight triangles, matching the Tokyo Night preset's
   separated-pill look.
+- Starship prompt fixes (see commit `6e83905`, after the `v0.3.4`
+  tag): readline-marker escape handling and shade-glyph rendering
+  are captured above under Unreleased pending the next tag.
 
-## 0.3.3
+## 0.3.3 (tag `v0.3.3`)
 
 - Fixed stale segment-colored slab under the prompt after a
   `cd`/scroll with damage-tracking compositors (rwm): partial
@@ -36,19 +46,20 @@ on GitHub from those eras.
   (redraws are already coalesced to ~60 Hz); damage bands are still
   computed for the row cache.
 
-## 0.3.2
+## 0.3.2 (tag `v0.3.2`)
 
 - Fixed Starship prompts rendering literal `\[`/`\]` readline
-  ignore-markers: the parser now consumes `\[ … \]` markers in Ground
+  ignore-markers: the parser consumed `\[ … \]` markers in Ground
   without rendering them, while escape sequences *inside* the markers
-  still apply (they carry the segment colors); literal backslashes
+  still applied (they carry the segment colors); literal backslashes
   not starting a marker still render. The PTY environment also
   advertises `TERM_PROGRAM=vexterm`. Regression tests cover marker
   stripping, inner-escape colors, and literal backslashes.
 - Rounded powerline separators U+E0B4–U+E0B7 (Starship powerline
-  presets) now render procedurally like U+E0B0–U+E0B3.
+  presets) rendered procedurally like U+E0B0–U+E0B3 at the time;
+  superseded by the rounded-wedge shapes in 0.3.4.
 
-## 0.3.1
+## 0.3.1 (tag `v0.3.1`)
 
 Breaking rename from `strust` to `vexterm` — not drop-in compatible
 with `strust` packages/shims using the old names.
@@ -69,42 +80,78 @@ with `strust` packages/shims using the old names.
 - PKGBUILD: `conflicts`/`replaces` cover `strust` so existing
   installs upgrade cleanly.
 
-## Since 0.2.0 (strust era)
+## 0.3.0 (tag `v0.3.0`)
 
-- Renderer: fixed ghost cursor / stale sixel damage after the
-  cursor or an image moved (previous-frame overlay bands are now
-  re-damaged; overlapping bands merged).
-- Renderer: fixed black bars on top/bottom after surface resize
-  (full-frame damage on size change; X11 window background now
-  matches the palette-aware frame fill). Slack-pixel test coverage
-  for grow and shrink.
-- Terminal: fixed cursor corruption on resize when the cursor sat
-  on a blank row below the text (kept window now ends at
-  `max(last content row, cursor row)`); added a deterministic
-  seeded resize-roundtrip property test (300 cases).
-- Alert titles: transient alerts no longer clobber the child's
-  stored title; expiry restores the child's current title.
-- Glyphs: swash-missing glyphs render a visible `.notdef`
-  substitute instead of silently blanking.
-- Repaints present with damage bands (`present_with_damage`,
-  full-present fallback) instead of always uploading full frames.
-- DECRQSS (`DCS $q … ST`) status reports — cursor style, SGR
-  attributes, scroll region — with bounded payload handling;
-  (long-standing feature, now documented in the README).
+Breaking rename from `strust` to `vexterm` (see 0.3.1 for the full
+compatibility notes; the version was bumped `0.2.0` → `0.3.0` for
+this rename). There is no `v0.1.1` tag in this repository (see
+“How to read the version history”).
 
-## 0.2.0
+## Since the reviewed 0.1.1 baseline
+
+The following work was present in, or landed immediately after, the
+reviewed 0.1.1-era tree. It is listed here, rather than under a
+fictitious `v0.1.1` heading, because this repository's tags are
+`v0.1.0`, `v0.2.0`, and `v0.3.x` only.
+
+- Renderer (ghost cursor): fixed a ghost cursor left behind when
+  the cursor moved without the row text changing — the previous
+  cursor row is now re-damaged (and overlapping bands merged), and
+  the same treatment covers moved/removed sixel spans. Regression
+  test: `cursor_move_damages_previous_cursor_row`.
+- Renderer (resize bars): fixed black bars on the top/bottom after
+  a surface resize — a size change now damages the full frame
+  (border/slack pixels included) and the X11 window background
+  matches the palette-aware frame fill. Regression test:
+  `surface_resize_damages_full_frame_including_slack` (grow and
+  shrink), superseding the earlier throwaway slack probe.
+- Terminal (resize reflow): fixed cursor corruption when resizing
+  with the cursor on a blank row below the text (e.g. after a final
+  newline) — the kept window now ends at
+  `max(last content row, cursor row)` instead of clamping the cursor
+  onto the last text row and overwriting output on the next
+  keystroke. Added a deterministic seeded resize-roundtrip property
+  test (300 cases) over random contents and resize sequences.
+- Terminal (alert titles): transient alert titles no longer
+  clobber the child's stored title; on expiry the child's current
+  title (including a `-t` initial title and updates made during the
+  alert window) is restored.
+- Glyphs: glyphs swash cannot rasterize (color/oversized outlines,
+  empty `.notdef`) render a visible `.notdef` substitute — glyph 0's
+  outline or a synthesized hollow box — with the requested advance,
+  instead of silently blanking; legitimately empty glyphs (space)
+  stay blank.
+- Repaints (originally): presenters used damage bands
+  (`present_with_damage`, full-present fallback) instead of always
+  uploading full frames; superseded for presentation by the 0.3.3
+  full-present change above, with band computation retained for the
+  row cache.
+- DECRQSS: `DCS $q … ST` is implemented for cursor style (`"q`),
+  SGR attributes (`m`), and scroll region (`r`); unsupported
+  requests reply `DCS 0$r ST`, payloads are bounded, and CAN/SUB
+  abort a request without swallowing following text. Tests:
+  `decrqss_reports_cursor_style_sgr_and_scroll_region` (positive)
+  and `decrqss_rejects_unsupported_and_malformed_requests`
+  (negative: unknown final byte, empty request, unsupported prefix,
+  sixel-shaped bare `q`, overlong cursor-style request, CAN-aborted
+  request, oversized payload).
+- Expose/refresh: after a WM/compositor re-expose (e.g. rwm
+  refresh), the next frame re-uploads the full height instead of
+  leaving the exposed region dark/stale (`force_full_damage` on
+  `Occluded(false)`/`Focused(true)`).
+
+## 0.2.0 (tag `v0.2.0`)
 
 Breaking rename from the original `st-rs` name (binary, package,
 `TERM`, and environment variables all changed; see git history).
 Version bumped `0.1.1` → `0.2.0` for the rename.
 
-## 0.1.1
+## 0.1.0 (tag `v0.1.0`, embedded version 0.1.1)
 
-Last `st-rs`-named release: terminal emulator (winit/softbuffer,
-PTY sessions, sixel, COLRv1 color fonts via bounded painter,
-DECRQSS) with the full test/CI suite. The `strust` rename shipped
-as `0.1.1` in-tree before the `0.2.0` bump above.
-
-## 0.1.0
-
-Initial tagged release (as `st-rs`).
+First tag in this repository's imported history. It points at a
+`strust`-named tree embedding version `0.1.1` (not an `st-rs 0.1.0`
+tree, and there is no `v0.1.1` tag in this repository). The work in
+that tree — winit/softbuffer rendering, PTY sessions, sixel, COLRv1
+color fonts via a bounded painter, DECRQSS, and the full test/CI
+suite — is summarized under “Since the reviewed 0.1.1 baseline”
+above so the notes do not attribute it to a nonexistent tag.
