@@ -36,7 +36,7 @@ jobs:
             image: archlinux/archlinux:latest
           - arch: aarch64
             runner: ubuntu-24.04-arm
-            image: archlinuxarm/arm64:latest
+            image: lfdevs/archlinuxarm:base-devel
     runs-on: ${{ matrix.runner }}
     container:
       image: ${{ matrix.image }}
@@ -59,8 +59,12 @@ jobs:
 
       - name: Install build dependencies
         run: |
+          # Pre-install everything makepkg would otherwise fetch via
+          # sudo as the builder user (which has no sudoers entry):
+          # build deps + the PKGBUILD's runtime depends.
           pacman -Syu --noconfirm --needed \
-            base-devel cargo git ncurses rustup sudo
+            base-devel cargo git ncurses rustup sudo \
+            gcc-libs glibc libxkbcommon wayland libx11 libxcb ttf-dejavu
           # The PKGBUILD sets RUSTUP_TOOLCHAIN=stable; rustup in the
           # container ships a default toolchain already.
 
@@ -95,7 +99,7 @@ jobs:
           sudo -u builder env HOME=/home/builder PATH="$PATH" bash -euo pipefail -c '
             cd "$0"
             export RUSTUP_HOME=/home/builder/.rustup CARGO_HOME=/home/builder/.cargo PATH="/home/builder/.cargo/bin:$PATH"
-            makepkg --noconfirm --clean --syncdeps
+            makepkg --noconfirm --clean
           ' "$GITHUB_WORKSPACE"
           # Collect artifacts with stable names. The checkout's
           # PKGBUILD was chowned above; copy it back readable.
