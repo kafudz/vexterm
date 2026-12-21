@@ -1,9 +1,9 @@
 # Maintainer: kafudz
 pkgname=vexterm
 pkgver=0.3.4
-pkgrel=11
+pkgrel=12
 # Pinned source commit (bump together with pkgver/pkgrel on release).
-_commit=8d7c6d93d9477555a09be22c4617b2d4e9448873
+_commit=08e3668304b6050d30aad22eca69a6f114a7f7ef
 pkgdesc='Small, memory-safe terminal emulator in Rust, ported from suckless st'
 arch=('x86_64' 'aarch64')
 url='https://github.com/kafudz/vexterm'
