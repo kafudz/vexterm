@@ -102,11 +102,13 @@ jobs:
           # builder-owned output regardless of cwd/permissions.
           mkdir -p "$GITHUB_WORKSPACE/pkgdest"
           chmod 777 "$GITHUB_WORKSPACE/pkgdest"
-          sudo -u builder env HOME=/home/builder PATH="$PATH" bash -euo pipefail -c '
+          sudo -u builder env HOME=/home/builder PATH="$PATH" PKGDEST="$GITHUB_WORKSPACE/pkgdest" bash -euo pipefail -c '
             cd "$0"
             export RUSTUP_HOME=/home/builder/.rustup CARGO_HOME=/home/builder/.cargo PATH="/home/builder/.cargo/bin:$PATH"
-            export PKGDEST="$0/pkgdest"
+            echo "PKGDEST=$PKGDEST startdir=$(pwd)"
             makepkg --noconfirm
+            echo "--- pkgdest contents ---"; ls -la "$PKGDEST" || true
+            echo "--- workspace packages ---"; find "$0" -name "*.pkg.tar.zst" 2>/dev/null | head -20
           ' "$GITHUB_WORKSPACE"
           mkdir -p dist
           cp -v "$GITHUB_WORKSPACE"/pkgdest/*.pkg.tar.zst dist/
