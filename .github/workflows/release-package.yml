@@ -13,6 +13,14 @@ on:
   push:
     tags:
       - 'v*.*.*'
+  # Manual reruns for an already-pushed tag (e.g. v0.3.4, cut before
+  # this workflow existed). The tag must already exist on the remote.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to package and publish (e.g. v0.3.4)'
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -34,24 +42,42 @@ jobs:
       image: ${{ matrix.image }}
       options: --privileged
     steps:
+      - name: Resolve release tag
+        id: reltag
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            tag="${{ inputs.tag }}"
+          else
+            tag="$GITHUB_REF_NAME"
+          fi
+          case "$tag" in
+            v*.*.*) ;;
+            *) echo "tag must look like vX.Y.Z, got: $tag" >&2; exit 1 ;;
+          esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
       - name: Install build dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            base-devel cargo git ncurses rustup
+            base-devel cargo git ncurses rustup sudo
           # The PKGBUILD sets RUSTUP_TOOLCHAIN=stable; rustup in the
           # container ships a default toolchain already.
 
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ steps.reltag.outputs.tag }}
+          fetch-depth: 0
 
       - name: Verify PKGBUILD version matches the tag
+        env:
+          RELTAG: ${{ steps.reltag.outputs.tag }}
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME#v}"
+          tag="${RELTAG#v}"
           pkgver="$(bash -c 'source PKGBUILD; echo "$pkgver"')"
           if [ "$tag" != "$pkgver" ]; then
-            echo "tag $GITHUB_REF_NAME != PKGBUILD pkgver $pkgver — refusing to build a mismatched package" >&2
+            echo "tag $RELTAG != PKGBUILD pkgver $pkgver — refusing to build a mismatched package" >&2
             exit 1
           fi
 
@@ -59,22 +85,29 @@ jobs:
         run: |
           set -euo pipefail
           # makepkg refuses to run as root; use the build user.
-          useradd -m builder 2>/dev/null || true
+          id builder >/dev/null 2>&1 || useradd -m builder
+          # The checkout is owned by the runner user; hand the build
+          # tree to builder (makepkg also refuses world-writable dirs).
           chown -R builder:builder "$GITHUB_WORKSPACE"
-          sudo -u builder bash -euo pipefail -c '
+          # Rustup toolchain the PKGBUILD expects (RUSTUP_TOOLCHAIN=stable).
+          sudo -u builder env HOME=/home/builder PATH="$PATH" \
+            rustup toolchain install stable --profile minimal
+          sudo -u builder env HOME=/home/builder PATH="$PATH" bash -euo pipefail -c '
             cd "$0"
+            export RUSTUP_HOME=/home/builder/.rustup CARGO_HOME=/home/builder/.cargo PATH="/home/builder/.cargo/bin:$PATH"
             makepkg --noconfirm --clean --syncdeps
           ' "$GITHUB_WORKSPACE"
-          # Collect artifacts with stable names.
+          # Collect artifacts with stable names. The checkout's
+          # PKGBUILD was chowned above; copy it back readable.
           mkdir -p dist
-          cp -v *.pkg.tar.zst dist/ 2>/dev/null || true
-          cp -v PKGBUILD dist/
+          cp -v ./*.pkg.tar.zst dist/
+          cp -v PKGBUILD dist/PKGBUILD
           ls -la dist/
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: vexterm-${{ github.ref_name }}-${{ matrix.arch }}
+          name: vexterm-${{ steps.reltag.outputs.tag }}-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
 
@@ -82,21 +115,39 @@ jobs:
     needs: package
     runs-on: ubuntu-latest
     steps:
+      - name: Resolve release tag
+        id: reltag
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            tag="${{ inputs.tag }}"
+          else
+            tag="$GITHUB_REF_NAME"
+          fi
+          case "$tag" in
+            v*.*.*) ;;
+            *) echo "tag must look like vX.Y.Z, got: $tag" >&2; exit 1 ;;
+          esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.reltag.outputs.tag }}
 
       - name: Download all package artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: vexterm-${{ github.ref_name }}-*
+          pattern: vexterm-${{ steps.reltag.outputs.tag }}-*
           path: dist
           merge-multiple: true
 
       - name: Create or update the GitHub Release and attach assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELTAG: ${{ steps.reltag.outputs.tag }}
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
+          tag="$RELTAG"
           # Release notes: the matching CHANGELOG section, extracted
           # between its heading and the next one; fall back to a
           # one-liner when the section is absent.
