@@ -16,6 +16,10 @@
 #   --install-bin PATH     install target/release/vexterm there
 #                          (atomic rename; safe while running)
 #
+# Tagging triggers .github/workflows/release-package.yml (Arch x86_64 +
+# aarch64 packages attached to the GitHub Release). Locally,
+# scripts/build-package.sh builds the same package outside CI.
+#
 # A post-commit hook (scripts/git-hooks/post-commit) keeps _commit
 # pinned to HEAD and bumps pkgrel on every ordinary commit. Known
 # limitation: _commit always lags by one commit — a commit cannot

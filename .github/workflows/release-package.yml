@@ -1,0 +1,121 @@
+name: Release package
+
+# On every vX.Y.Z tag push: build the Arch package for x86_64 and
+# aarch64 inside official Arch containers, then attach the .pkg.tar.zst
+# files (plus the PKGBUILD) to the GitHub Release for the tag.
+#
+# The release version comes from the tag itself, so the PKGBUILD's
+# pkgver must match it (scripts/release.sh keeps them in sync).
+# Signing (repo-add / sig files) is intentionally out of scope: these
+# are release assets, installable with `pacman -U <file>`.
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+            image: archlinux/archlinux:latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            image: archlinuxarm/arm64:latest
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ${{ matrix.image }}
+      options: --privileged
+    steps:
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel cargo git ncurses rustup
+          # The PKGBUILD sets RUSTUP_TOOLCHAIN=stable; rustup in the
+          # container ships a default toolchain already.
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Verify PKGBUILD version matches the tag
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#v}"
+          pkgver="$(bash -c 'source PKGBUILD; echo "$pkgver"')"
+          if [ "$tag" != "$pkgver" ]; then
+            echo "tag $GITHUB_REF_NAME != PKGBUILD pkgver $pkgver — refusing to build a mismatched package" >&2
+            exit 1
+          fi
+
+      - name: Build Arch package
+        run: |
+          set -euo pipefail
+          # makepkg refuses to run as root; use the build user.
+          useradd -m builder 2>/dev/null || true
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          sudo -u builder bash -euo pipefail -c '
+            cd "$0"
+            makepkg --noconfirm --clean --syncdeps
+          ' "$GITHUB_WORKSPACE"
+          # Collect artifacts with stable names.
+          mkdir -p dist
+          cp -v *.pkg.tar.zst dist/ 2>/dev/null || true
+          cp -v PKGBUILD dist/
+          ls -la dist/
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vexterm-${{ github.ref_name }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all package artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: vexterm-${{ github.ref_name }}-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create or update the GitHub Release and attach assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          # Release notes: the matching CHANGELOG section, extracted
+          # between its heading and the next one; fall back to a
+          # one-liner when the section is absent.
+          ver="${tag#v}"
+          notes="$(mktemp)"
+          awk -v ver="$ver" '
+            $0 ~ "^## " ver " \\(tag" { capture=1; next }
+            capture && /^## / { capture=0 }
+            capture { print }
+          ' CHANGELOG.md > "$notes" || true
+          if [ ! -s "$notes" ]; then
+            printf '%s\n' "vexterm $ver — see CHANGELOG.md." > "$notes"
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+            gh release edit "$tag" --notes-file "$notes" || true
+          else
+            gh release create "$tag" dist/* \
+              --title "vexterm $ver" \
+              --notes-file "$notes"
+          fi
+          gh release view "$tag" --json assets --jq '.assets[].name'
