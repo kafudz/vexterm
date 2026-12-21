@@ -7,7 +7,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: sudo apt-get update && sudo apt-get install -y xvfb libxkbcommon0 libx11-6 libxcb1 libwayland-client0
+      - run: sudo apt-get update && sudo apt-get install -y xvfb libxkbcommon0 libxkbcommon-x11-0 libx11-6 libxcb1 libwayland-client0
       # Xvfb so the display-gated PtySession e2e test actually runs instead
       # of skipping without a DISPLAY; --include-ignored also enables the
       # binary-under-display smoke test. Throughput benches (also ignored)
@@ -67,7 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: sudo apt-get update && sudo apt-get install -y vttest xvfb fonts-dejavu-core libxkbcommon0 libx11-6 libxcb1 libwayland-client0
+      - run: sudo apt-get update && sudo apt-get install -y vttest xvfb fonts-dejavu-core libxkbcommon0 libxkbcommon-x11-0 libx11-6 libxcb1 libwayland-client0
       - run: cargo build --locked --release
       - run: |
           Xvfb :99 &
