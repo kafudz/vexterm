@@ -101,12 +101,15 @@ jobs:
             export RUSTUP_HOME=/home/builder/.rustup CARGO_HOME=/home/builder/.cargo PATH="/home/builder/.cargo/bin:$PATH"
             makepkg --noconfirm --clean
           ' "$GITHUB_WORKSPACE"
-          # Collect artifacts with stable names. The checkout's
-          # PKGBUILD was chowned above; copy it back readable.
+          # Collect artifacts. makepkg ran as builder inside the
+          # workspace; find its output wherever it landed.
           mkdir -p dist
-          cp -v ./*.pkg.tar.zst dist/
+          find . -maxdepth 2 -name '*.pkg.tar.zst' -exec cp -v {} dist/ \;
           cp -v PKGBUILD dist/PKGBUILD
           ls -la dist/
+          test -n "$(ls dist/*.pkg.tar.zst 2>/dev/null)" || {
+            echo "no .pkg.tar.zst produced" >&2; find . -name '*.pkg.tar.zst' >&2; exit 1;
+          }
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
