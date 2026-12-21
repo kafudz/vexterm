@@ -14,6 +14,16 @@ jobs:
       # run in release in the bench job below, so skip them here.
       - run: xvfb-run -a cargo test --locked -- --include-ignored --skip throughput
 
+  # Declared-MSRV job: Cargo.toml rust-version is the floor. Locked
+  # deps (edition 2024, fontdue let-chains) make 1.88 the real
+  # minimum; keep rust-version and this toolchain in sync.
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88
+      - run: cargo test --locked --lib
+
   clippy:
     runs-on: ubuntu-latest
     steps:

@@ -1,32 +1,53 @@
 #!/usr/bin/env bash
 # vexterm release automation.
 #
-# Usage: scripts/release.sh [--dry-run]
+# Usage: scripts/release.sh [--dry-run] [--remote NAME] [--branch NAME]
+#                           [--pkgbuild-copy PATH] [--install-bin PATH]
+#                           [--no-push] [--skip-tests]
 #
-# Patch releases only: every release bumps Z by 1 from the last tag
-# (v0.3.0 -> v0.3.1 -> v0.3.2 -> ...). No --minor/--major. Updates
-# Cargo.toml + Cargo.lock,
-# PKGBUILD (pkgver, pkgrel=1, _commit pin), and CHANGELOG.md, commits,
-# tags vX.Y.Z, pushes branch + tag, refreshes ~/bin/vexterm, and syncs
-# the PKGBUILD copy in ~/Downloads/Rust/vexterm/.
+# Patch releases only: the next version is the last vX.Y.Z tag with Z+1
+# (v0.3.0 -> v0.3.1 -> v0.3.2 -> ...). Updates Cargo.toml + Cargo.lock,
+# PKGBUILD (pkgver, pkgrel=1, _commit pin), promotes the CHANGELOG
+# `## Unreleased` section (hard error if missing/empty — write release
+# notes there first), runs the test suite, then commits, tags, pins,
+# and (unless --no-push) pushes branch + tag to --remote (default:
+# origin). Optional local conveniences, off unless requested:
+#   --pkgbuild-copy PATH   copy PKGBUILD there after pinning
+#   --install-bin PATH     install target/release/vexterm there
+#                          (atomic rename; safe while running)
 #
 # A post-commit hook (scripts/git-hooks/post-commit) keeps _commit
-# pinned to HEAD and bumps pkgrel on every ordinary commit, so the
-# PKGBUILD is never stale between releases. Install it with:
+# pinned to HEAD and bumps pkgrel on every ordinary commit. Known
+# limitation: _commit always lags by one commit — a commit cannot
+# contain its own hash — which is why this script pins in a separate
+# follow-up commit. Install the hook with:
 #   git config core.hooksPath scripts/git-hooks
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
 DRY_RUN=0
-for arg in "$@"; do
-  case "$arg" in
+REMOTE=origin
+BRANCH=main
+PKGBUILD_COPY=""
+INSTALL_BIN=""
+DO_PUSH=1
+SKIP_TESTS=0
+while [ $# -gt 0 ]; do
+  case "$1" in
     --dry-run) DRY_RUN=1 ;;
+    --remote) REMOTE=$2; shift ;;
+    --branch) BRANCH=$2; shift ;;
+    --pkgbuild-copy) PKGBUILD_COPY=$2; shift ;;
+    --install-bin) INSTALL_BIN=$2; shift ;;
+    --no-push) DO_PUSH=0 ;;
+    --skip-tests) SKIP_TESTS=1 ;;
     --patch|--minor|--major)
-      echo "error: $arg has been removed; releases are patch-only (Z+1 from the last tag)" >&2
+      echo "error: $1 has been removed; releases are patch-only (Z+1 from the last tag)" >&2
       exit 2 ;;
-    *) echo "unknown arg: $arg" >&2; exit 2 ;;
+    *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
+  shift
 done
 
 run() { if [ "$DRY_RUN" = 1 ]; then echo "+ $*"; else "$@"; fi; }
@@ -39,7 +60,7 @@ IFS=. read -r MAJ MIN PAT <<<"$BASE"
 NEW="$MAJ.$MIN.$((PAT + 1))"
 TAG="v$NEW"
 CUR=$(sed -n 's/^version = "\([0-9][0-9.]*\)"/\1/p' Cargo.toml | head -1)
-echo "release: $CUR -> $NEW (tag $TAG, from $LAST_TAG, dry_run=$DRY_RUN)"
+echo "release: $CUR -> $NEW (tag $TAG, from $LAST_TAG, remote=$REMOTE branch=$BRANCH dry_run=$DRY_RUN)"
 
 git rev-parse -q --verify "refs/tags/$TAG" >/dev/null \
   && { echo "tag $TAG already exists" >&2; exit 1; }
@@ -47,6 +68,21 @@ if [ -n "$(git status --porcelain)" ]; then
   echo "working tree is dirty; commit or stash first:" >&2
   git status --short >&2
   exit 1
+fi
+grep -q '^## Unreleased' CHANGELOG.md || {
+  echo "CHANGELOG.md: no '## Unreleased' section — add release notes there first" >&2
+  exit 1
+}
+
+# --- tests BEFORE tagging/pushing (never tag untested code) ---
+if [ "$SKIP_TESTS" = 0 ]; then
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "+ cargo test --locked"
+  else
+    cargo test --locked
+  fi
+else
+  echo "warning: --skip-tests; tagging untested code" >&2
 fi
 
 # --- Cargo.toml + lock ---
@@ -57,11 +93,7 @@ run cargo update -w -q
 run sed -i -E "s/^pkgver=.*/pkgver=$NEW/; s/^pkgrel=.*/pkgrel=1/" PKGBUILD
 
 # --- CHANGELOG: promote Unreleased ---
-if grep -q '^## Unreleased' CHANGELOG.md; then
-  run sed -i "s/^## Unreleased/## $NEW/" CHANGELOG.md
-else
-  echo "CHANGELOG.md: no '## Unreleased' section to promote" >&2
-fi
+run sed -i "s/^## Unreleased/## $NEW (tag \`v$NEW\`)/" CHANGELOG.md
 
 # --- commit + tag ---
 MSG="Release $NEW"
@@ -84,25 +116,33 @@ else
   git commit -q -m "PKGBUILD: pin _commit to $NEW release commit"
 fi
 
-# --- packaging copy + local binary ---
-if [ "$DRY_RUN" = 0 ]; then
-  mkdir -p "$HOME/Downloads/Rust/vexterm"
-  cp PKGBUILD "$HOME/Downloads/Rust/vexterm/PKGBUILD"
-  echo "synced ~/Downloads/Rust/vexterm/PKGBUILD"
-  if cargo build --locked --release -q 2>/dev/null; then
-    cp target/release/vexterm "$HOME/bin/vexterm.tmp-new" \
-      && chmod +x "$HOME/bin/vexterm.tmp-new" \
-      && mv "$HOME/bin/vexterm.tmp-new" "$HOME/bin/vexterm" \
-      && echo "refreshed ~/bin/vexterm: $("$HOME/bin/vexterm" --version)"
+# --- optional local conveniences (explicit opt-in only) ---
+if [ -n "$PKGBUILD_COPY" ]; then
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "+ cp PKGBUILD $PKGBUILD_COPY"
   else
-    echo "warning: cargo build failed; ~/bin/vexterm not refreshed" >&2
+    mkdir -p "$(dirname "$PKGBUILD_COPY")"
+    cp PKGBUILD "$PKGBUILD_COPY"
+    echo "copied PKGBUILD -> $PKGBUILD_COPY"
+  fi
+fi
+if [ -n "$INSTALL_BIN" ]; then
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "+ cargo build --locked --release && install target/release/vexterm -> $INSTALL_BIN (atomic)"
+  else
+    cargo build --locked --release -q
+    tmp="$INSTALL_BIN.tmp-new"
+    cp target/release/vexterm "$tmp" && chmod +x "$tmp" && mv "$tmp" "$INSTALL_BIN"
+    echo "installed $INSTALL_BIN: $("$INSTALL_BIN" --version)"
   fi
 fi
 
 # --- push ---
-if [ "$DRY_RUN" = 1 ]; then
-  echo "+ git push origin main $TAG"
+if [ "$DO_PUSH" = 0 ]; then
+  echo "not pushing (--no-push); tag $TAG is local at $(git rev-parse HEAD)"
+elif [ "$DRY_RUN" = 1 ]; then
+  echo "+ git push $REMOTE $BRANCH $TAG"
 else
-  git push origin main "$TAG"
+  git push "$REMOTE" "$BRANCH" "$TAG"
 fi
 echo "released $TAG at $(git rev-parse HEAD)"

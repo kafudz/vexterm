@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # vexterm post-commit hook: keep PKGBUILD in sync automatically.
 #
-# After every commit:
-#   * bump pkgrel by 1 (unless this commit already is the pin commit),
-#   * re-pin _commit to the new HEAD,
-#   * amend the PKGBUILD change into a follow-up commit is avoided by
-#     creating a tiny second commit -- history stays: feature, then
-#     "PKGBUILD: pin _commit...". Skip by setting VEXTERM_SKIP_HOOK=1.
+# After every commit it bumps pkgrel by 1 and re-pins _commit to the
+# commit just made, as a tiny follow-up "PKGBUILD: pin _commit..."
+# commit. Trade-off (by design — a commit cannot contain its own
+# hash): history gains an extra pin commit per change and _commit
+# always lags HEAD by exactly that one pin commit. That is the
+# standard VCS-package pattern (the pin commit is the first commit
+# whose tree is buildable from the PKGBUILD as-is); pkgrel growth is
+# reset to 1 by scripts/release.sh. Disable per-commit with
+# VEXTERM_SKIP_HOOK=1, or entirely by unsetting core.hooksPath.
+# The Downloads copy sync is opt-in via VEXTERM_PKGBUILD_COPY=path.
 #
 # Install: git config core.hooksPath scripts/git-hooks
 set -uo pipefail
@@ -42,7 +46,9 @@ git add PKGBUILD
 if ! git diff --cached --quiet; then
   git commit -q -m "PKGBUILD: pin _commit to ${HEAD_COMMIT:0:7}, pkgrel $NEXT_REL" \
     || git reset -q HEAD -- PKGBUILD
-  mkdir -p "$HOME/Downloads/Rust/vexterm"
-  cp PKGBUILD "$HOME/Downloads/Rust/vexterm/PKGBUILD" 2>/dev/null || true
+  if [ -n "${VEXTERM_PKGBUILD_COPY:-}" ]; then
+    mkdir -p "$(dirname "$VEXTERM_PKGBUILD_COPY")"
+    cp PKGBUILD "$VEXTERM_PKGBUILD_COPY" 2>/dev/null || true
+  fi
 fi
 exit 0

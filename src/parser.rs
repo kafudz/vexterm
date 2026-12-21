@@ -627,7 +627,7 @@ pub fn base64_decode(input: &[u8], limit: usize) -> Option<Vec<u8>> {
     if input.is_empty() {
         return Some(Vec::new());
     }
-    if input.len() % 4 != 0 {
+    if !input.len().is_multiple_of(4) {
         return None;
     }
     let maximum = input.len().checked_div(4)?.checked_mul(3)?;
@@ -635,9 +635,10 @@ pub fn base64_decode(input: &[u8], limit: usize) -> Option<Vec<u8>> {
         return None;
     }
     let mut output = Vec::with_capacity(maximum.min(limit));
-    let chunks = input.chunks_exact(4);
+    let (chunks, remainder) = input.as_chunks::<4>();
+    debug_assert!(remainder.is_empty());
     let chunk_count = chunks.len();
-    for (index, chunk) in chunks.enumerate() {
+    for (index, chunk) in chunks.iter().enumerate() {
         let last = index + 1 == chunk_count;
         let a = base64_value(chunk[0])? as u32;
         let b = base64_value(chunk[1])? as u32;

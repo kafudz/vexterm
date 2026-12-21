@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# vexterm pre-commit gate: formatting and lints must pass before any
+# commit lands (releases run the full test suite in release.sh).
+# Skip with VEXTERM_SKIP_HOOK=1.
+set -uo pipefail
+
+[ "${VEXTERM_SKIP_HOOK:-}" = "1" ] && exit 0
+cd "$(git rev-parse --show-toplevel)" || exit 0
+
+if ! cargo fmt --all -- --check >/dev/null 2>&1; then
+  echo "pre-commit: cargo fmt failed — run 'cargo fmt --all' and re-stage" >&2
+  exit 1
+fi
+if ! cargo clippy --locked --all-targets -- -D warnings >/dev/null 2>&1; then
+  echo "pre-commit: cargo clippy -D warnings failed" >&2
+  exit 1
+fi
+exit 0

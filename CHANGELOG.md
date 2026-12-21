@@ -61,8 +61,24 @@ here.
 
 ## 0.3.1 (tag `v0.3.1`)
 
+- Parser: CAN/SUB now abort an in-flight DCS string (sixel/DECRQSS)
+  instead of being ignored, so text after an aborted request still
+  renders. Regression coverage in
+  `decrqss_rejects_unsupported_and_malformed_requests`.
+- Renderer/present: after a WM/compositor re-expose (e.g. rwm
+  refresh), the next frame re-uploads the full height instead of
+  leaving the exposed region dark/stale (`force_full_damage` on
+  `Occluded(false)`/`Focused(true)`).
+- Release automation: `scripts/release.sh` (patch-only tags) and an
+  opt-in post-commit PKGBUILD pin hook (see “Since the reviewed
+  0.1.1 baseline” for the hook's known one-commit pin lag).
+
+## 0.3.0 (tag `v0.3.0`)
+
 Breaking rename from `strust` to `vexterm` — not drop-in compatible
-with `strust` packages/shims using the old names.
+with `strust` packages/shims using the old names. Version bumped
+`0.2.0` → `0.3.0` for the rename; there is no `v0.1.1` tag in this
+repository (see “How to read the version history”).
 
 - Binary renamed `strust` → `vexterm`; package `strust` → `vexterm`;
   crate `strust` → `vexterm`; GitHub repo `kafudz/strust` →
@@ -79,13 +95,6 @@ with `strust` packages/shims using the old names.
   `strust-printer.log`).
 - PKGBUILD: `conflicts`/`replaces` cover `strust` so existing
   installs upgrade cleanly.
-
-## 0.3.0 (tag `v0.3.0`)
-
-Breaking rename from `strust` to `vexterm` (see 0.3.1 for the full
-compatibility notes; the version was bumped `0.2.0` → `0.3.0` for
-this rename). There is no `v0.1.1` tag in this repository (see
-“How to read the version history”).
 
 ## Since the reviewed 0.1.1 baseline
 
@@ -128,17 +137,12 @@ fictitious `v0.1.1` heading, because this repository's tags are
   row cache.
 - DECRQSS: `DCS $q … ST` is implemented for cursor style (`"q`),
   SGR attributes (`m`), and scroll region (`r`); unsupported
-  requests reply `DCS 0$r ST`, payloads are bounded, and CAN/SUB
-  abort a request without swallowing following text. Tests:
+  requests reply `DCS 0$r ST`, payloads are bounded, and CAN/SUB abort handling (see 0.3.1). Tests:
   `decrqss_reports_cursor_style_sgr_and_scroll_region` (positive)
   and `decrqss_rejects_unsupported_and_malformed_requests`
   (negative: unknown final byte, empty request, unsupported prefix,
   sixel-shaped bare `q`, overlong cursor-style request, CAN-aborted
   request, oversized payload).
-- Expose/refresh: after a WM/compositor re-expose (e.g. rwm
-  refresh), the next frame re-uploads the full height instead of
-  leaving the exposed region dark/stale (`force_full_damage` on
-  `Occluded(false)`/`Focused(true)`).
 
 ## 0.2.0 (tag `v0.2.0`)
 
