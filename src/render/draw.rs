@@ -4,90 +4,6 @@
 
 use super::*;
 
-pub(super) fn is_rtl_strong(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x0590..=0x05FF
-            | 0x0600..=0x06FF
-            | 0x0700..=0x074F
-            | 0x0750..=0x077F
-            | 0x0780..=0x07BF
-            | 0x07C0..=0x07FF
-            | 0x0800..=0x083F
-            | 0x0840..=0x085F
-            | 0x08A0..=0x08FF
-            | 0xFB1D..=0xFB4F
-            | 0xFB50..=0xFDFF
-            | 0xFE70..=0xFEFF
-    )
-}
-
-pub(super) fn line_has_rtl(line: &[Cell], limit: usize) -> bool {
-    line.iter()
-        .take(limit)
-        .any(|cell| !cell.wide_dummy && is_rtl_strong(cell.ch))
-}
-
-/// Grapheme units of a line as (logical start column, width in cells).
-/// Wide characters keep their continuation cell attached.
-pub(super) fn bidi_units(line: &[Cell], limit: usize) -> Vec<(usize, usize)> {
-    let mut units = Vec::new();
-    let mut col = 0_usize;
-    while col < limit {
-        let Some(cell) = line.get(col) else {
-            break;
-        };
-        if cell.wide_dummy {
-            col = col.saturating_add(1);
-            continue;
-        }
-        let width = cell.display_width().clamp(1, 2);
-        units.push((col, width));
-        col = col.saturating_add(width);
-    }
-    units
-}
-
-/// Units in visual left-to-right order (identity for purely LTR lines).
-pub(super) fn bidi_visual_order(line: &[Cell], limit: usize) -> Vec<(usize, usize)> {
-    let mut order = bidi_units(line, limit);
-    let ch_at = |unit: &(usize, usize)| line.get(unit.0).map(|cell| cell.ch).unwrap_or(' ');
-    let base_rtl = order
-        .iter()
-        .map(&ch_at)
-        .find(|ch| ch.is_alphabetic())
-        .is_some_and(is_rtl_strong);
-    if base_rtl {
-        order.reverse();
-        return order;
-    }
-    let mut i = 0_usize;
-    while i < order.len() {
-        if is_rtl_strong(ch_at(&order[i])) {
-            let start = i;
-            while i < order.len() && is_rtl_strong(ch_at(&order[i])) {
-                i += 1;
-            }
-            order[start..i].reverse();
-        } else {
-            i += 1;
-        }
-    }
-    order
-}
-
-/// Maps a logical column to its visual column under `bidi_visual_order`.
-pub(super) fn bidi_visual_col(line: &[Cell], limit: usize, logical_col: usize) -> usize {
-    let mut visual = 0_usize;
-    for (start, width) in bidi_visual_order(line, limit) {
-        if logical_col >= start && logical_col < start.saturating_add(width) {
-            return visual.saturating_add(logical_col - start);
-        }
-        visual = visual.saturating_add(width);
-    }
-    logical_col
-}
-
 pub(super) fn cell_is_selected(
     selection: Option<Selection>,
     rect_selection: Option<RectSelection>,
@@ -162,11 +78,12 @@ pub(super) fn collect_shaped_run(
 }
 
 pub(super) fn is_grapheme_format_control(ch: char) -> bool {
-    matches!(ch as u32,
-        0x200c..=0x200d |
-        0xfe00..=0xfe0f |
-        0xe0020..=0xe007f |
-        0xe0100..=0xe01ef)
+    is_bidi_control(ch)
+        || matches!(ch as u32,
+            0x200c..=0x200d |
+            0xfe00..=0xfe0f |
+            0xe0020..=0xe007f |
+            0xe0100..=0xe01ef)
 }
 
 pub(super) fn line_thickness(cell_height: usize) -> usize {

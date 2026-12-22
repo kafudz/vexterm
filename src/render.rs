@@ -22,6 +22,7 @@ use crate::terminal::{
     UnderlineStyle, COLOR_SLOTS,
 };
 
+mod bidi;
 mod cell;
 mod colr;
 mod draw;
@@ -30,6 +31,7 @@ mod glyphs;
 mod shaping;
 mod special;
 
+use bidi::*;
 use colr::*;
 use draw::*;
 use font::*;

@@ -210,6 +210,15 @@ fn colr_affine_composes_and_inverts() {
     .is_none());
 }
 
+fn assert_rgba(actual: [f32; 4], expected: [f32; 4]) {
+    for (index, (a, e)) in actual.iter().zip(expected.iter()).enumerate() {
+        assert!(
+            (a - e).abs() < 1e-4,
+            "channel {index}: expected {expected:?}, got {actual:?}"
+        );
+    }
+}
+
 #[test]
 fn colr_gradient_stops_interpolate_and_extend() {
     use ttf_parser::colr::GradientExtend;
@@ -217,9 +226,274 @@ fn colr_gradient_stops_interpolate_and_extend() {
     assert_eq!(ColrFill::stop_color(&stops, 0.5), [0.5, 0.0, 0.5, 1.0]);
     assert_eq!(ColrFill::stop_color(&stops, -1.0), [1.0, 0.0, 0.0, 1.0]);
     assert_eq!(ColrFill::stop_color(&stops, 2.0), [0.0, 0.0, 1.0, 1.0]);
-    assert_eq!(ColrFill::apply_extend(1.25, GradientExtend::Repeat), 0.25);
-    assert_eq!(ColrFill::apply_extend(1.25, GradientExtend::Reflect), 0.75);
-    assert_eq!(ColrFill::apply_extend(-0.5, GradientExtend::Pad), 0.0);
+    assert_rgba(
+        ColrFill::color_line(&stops, 1.25, GradientExtend::Repeat),
+        [0.75, 0.0, 0.25, 1.0],
+    );
+    assert_rgba(
+        ColrFill::color_line(&stops, 1.25, GradientExtend::Reflect),
+        [0.25, 0.0, 0.75, 1.0],
+    );
+    assert_rgba(
+        ColrFill::color_line(&stops, -0.5, GradientExtend::Pad),
+        [1.0, 0.0, 0.0, 1.0],
+    );
+
+    // Stop offsets may lie outside [0, 1]; the extend interval is the stops'
+    // own [min offset, max offset], not [0, 1].
+    let wide = vec![(0.2, [1.0, 0.0, 0.0, 1.0]), (1.5, [0.0, 0.0, 1.0, 1.0])];
+    // t = 0.5 is 0.3/1.3 along the defined interval, not clamped or remapped.
+    let f = 0.3_f32 / 1.3;
+    assert_rgba(
+        ColrFill::color_line(&wide, 0.5, GradientExtend::Pad),
+        [1.0 - f, 0.0, f, 1.0],
+    );
+    assert_rgba(
+        ColrFill::color_line(&wide, 0.0, GradientExtend::Pad),
+        [1.0, 0.0, 0.0, 1.0],
+    );
+    assert_rgba(
+        ColrFill::color_line(&wide, 2.0, GradientExtend::Pad),
+        [0.0, 0.0, 1.0, 1.0],
+    );
+    assert_rgba(
+        ColrFill::color_line(&wide, 0.5 + 1.3, GradientExtend::Repeat),
+        [1.0 - f, 0.0, f, 1.0],
+    );
+    // Reflect: interval [0.2, 1.5], period 2.6; t = 2.6 reflects around
+    // 1.5 to position 0.4 (0.2 past the start of the interval).
+    let r = 0.2_f32 / 1.3;
+    assert_rgba(
+        ColrFill::color_line(&wide, 2.6, GradientExtend::Reflect),
+        [1.0 - r, 0.0, r, 1.0],
+    );
+
+    // Duplicate offsets: first stop below the offset, last at/above it.
+    let dup = vec![(0.5, [1.0, 0.0, 0.0, 1.0]), (0.5, [0.0, 0.0, 1.0, 1.0])];
+    assert_rgba(ColrFill::stop_color(&dup, 0.4), [1.0, 0.0, 0.0, 1.0]);
+    assert_rgba(ColrFill::stop_color(&dup, 0.5), [0.0, 0.0, 1.0, 1.0]);
+    // All stops at one offset: pad uses first below and last above; repeat
+    // and reflect are ill-formed and render nothing.
+    assert_rgba(
+        ColrFill::color_line(&dup, 0.4, GradientExtend::Pad),
+        [1.0, 0.0, 0.0, 1.0],
+    );
+    assert_rgba(
+        ColrFill::color_line(&dup, 0.5, GradientExtend::Pad),
+        [0.0, 0.0, 1.0, 1.0],
+    );
+    assert_rgba(
+        ColrFill::color_line(&dup, 0.5, GradientExtend::Repeat),
+        [0.0; 4],
+    );
+    assert_rgba(
+        ColrFill::color_line(&dup, 0.5, GradientExtend::Reflect),
+        [0.0; 4],
+    );
+}
+
+#[test]
+fn colr_linear_gradient_uses_rotation_point_p2() {
+    use ttf_parser::colr::GradientExtend;
+    let stops = vec![(0.0, [1.0, 0.0, 0.0, 1.0]), (1.0, [0.0, 0.0, 1.0, 1.0])];
+    // p0=(0,0), p1=(10,0), p2=(10,10): projection direction rotates 45°, so
+    // points differing by (5,5) (parallel to p0-p2) share a color.
+    let fill = ColrFill::Linear {
+        stops: stops.clone(),
+        x0: 0.0,
+        y0: 0.0,
+        wx: 10.0,
+        wy: 10.0,
+        denom: 100.0,
+        extend: GradientExtend::Pad,
+    };
+    let a = fill.color_at(5.0, 0.0);
+    let b = fill.color_at(10.0, 5.0);
+    assert_rgba(a, [0.5, 0.0, 0.5, 1.0]);
+    assert_rgba(b, [0.5, 0.0, 0.5, 1.0]);
+    // Projection along p0-p1 is still pinned by p1: p=(0,10) differs from
+    // p0 by (0,10), giving t = -1 with pad clamping to the first stop.
+    assert_rgba(fill.color_at(0.0, 10.0), [1.0, 0.0, 0.0, 1.0]);
+    // Ill-formed (p0 == p2): denom zero renders nothing (transparent).
+    let degenerate = ColrFill::Linear {
+        stops,
+        x0: 0.0,
+        y0: 0.0,
+        wx: 0.0,
+        wy: 0.0,
+        denom: 0.0,
+        extend: GradientExtend::Pad,
+    };
+    assert_rgba(degenerate.color_at(3.0, 4.0), [0.0; 4]);
+}
+
+#[test]
+fn colr_radial_gradient_focal_points_and_unpainted_regions() {
+    // Concentric circles: t is the linear radius parameter.
+    let t = radial_parameter(0.0, 0.0, 1.0, 0.0, 0.0, 11.0, 6.0, 0.0)
+        .expect("point lies on the concentric family");
+    assert!((t - 0.5).abs() < 1e-6, "t = {t}");
+
+    // Offset inner circle (focal point): the point at the outer center lies
+    // on the largest-omega circle at omega = 1/6, not omega = 0.
+    let t = radial_parameter(2.0, 0.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0)
+        .expect("focal-point gradient paints inside the outer circle");
+    assert!((t - 1.0 / 6.0).abs() < 1e-5, "t = {t}");
+    let fill = ColrFill::Radial {
+        stops: vec![(0.0, [1.0, 0.0, 0.0, 1.0]), (1.0, [0.0, 0.0, 1.0, 1.0])],
+        x0: 2.0,
+        y0: 0.0,
+        r0: 0.0,
+        x1: 0.0,
+        y1: 0.0,
+        r1: 10.0,
+        extend: ttf_parser::colr::GradientExtend::Pad,
+    };
+    assert_rgba(fill.color_at(0.0, 0.0), [5.0 / 6.0, 0.0, 1.0 / 6.0, 1.0]);
+
+    // Equal radii with offset centers form a strip. A point on the strip
+    // lies on two circles and the largest omega wins (0.75, not 0.25).
+    let t =
+        radial_parameter(0.0, 0.0, 1.0, 4.0, 0.0, 1.0, 2.0, 0.0).expect("point inside the strip");
+    assert!((t - 0.75).abs() < 1e-6, "largest omega should win, got {t}");
+    // Outside the strip is unpainted (transparent).
+    assert_eq!(
+        radial_parameter(0.0, 0.0, 1.0, 4.0, 0.0, 1.0, 2.0, 2.0),
+        None
+    );
+    assert_eq!(
+        ColrFill::Radial {
+            stops: vec![(0.0, [1.0, 0.0, 0.0, 1.0]), (1.0, [0.0, 0.0, 1.0, 1.0])],
+            x0: 0.0,
+            y0: 0.0,
+            r0: 1.0,
+            x1: 4.0,
+            y1: 0.0,
+            r1: 1.0,
+            extend: ttf_parser::colr::GradientExtend::Pad,
+        }
+        .color_at(2.0, 2.0),
+        [0.0; 4]
+    );
+    // Identical circles paint nothing.
+    assert_eq!(
+        radial_parameter(1.0, 2.0, 3.0, 1.0, 2.0, 3.0, 4.0, 2.0),
+        None
+    );
+}
+
+#[test]
+fn colr_sweep_gradient_angles_and_inversion() {
+    use ttf_parser::colr::GradientExtend;
+    let stops = vec![(0.0, [1.0, 0.0, 0.0, 1.0]), (1.0, [0.0, 0.0, 1.0, 1.0])];
+    // Sweep 110°..230°: pad red below, blue above, 0.5 at 170°.
+    let fill = ColrFill::Sweep {
+        stops: stops.clone(),
+        cx: 0.0,
+        cy: 0.0,
+        start: 110.0,
+        span: 120.0,
+        extend: GradientExtend::Pad,
+    };
+    let angle_point = |deg: f32| -> (f32, f32) {
+        let rad = deg.to_radians();
+        (rad.cos(), rad.sin())
+    };
+    let (x, y) = angle_point(90.0);
+    assert_rgba(fill.color_at(x, y), [1.0, 0.0, 0.0, 1.0]);
+    let (x, y) = angle_point(170.0);
+    assert_rgba(fill.color_at(x, y), [0.5, 0.0, 0.5, 1.0]);
+    let (x, y) = angle_point(300.0);
+    assert_rgba(fill.color_at(x, y), [0.0, 0.0, 1.0, 1.0]);
+
+    // start > end inverts the color line direction (clockwise progression).
+    let inverted = ColrFill::Sweep {
+        stops,
+        cx: 0.0,
+        cy: 0.0,
+        start: 210.0,
+        span: -100.0,
+        extend: GradientExtend::Pad,
+    };
+    let (x, y) = angle_point(300.0);
+    assert_rgba(inverted.color_at(x, y), [1.0, 0.0, 0.0, 1.0]);
+    let (x, y) = angle_point(160.0);
+    assert_rgba(inverted.color_at(x, y), [0.5, 0.0, 0.5, 1.0]);
+    let (x, y) = angle_point(110.0);
+    assert_rgba(inverted.color_at(x, y), [0.0, 0.0, 1.0, 1.0]);
+}
+
+#[test]
+fn colr_composite_modes_cover_porter_duff_and_blends() {
+    use ttf_parser::colr::CompositeMode as M;
+    let src = [0.5, 0.0, 0.0, 0.5];
+    let dst = [0.0, 0.25, 0.0, 0.5];
+    let check = |mode: M, expected: [f32; 4]| {
+        assert_rgba(composite_layers(dst, src, mode), expected);
+    };
+    check(M::Clear, [0.0, 0.0, 0.0, 0.0]);
+    check(M::Source, [0.5, 0.0, 0.0, 0.5]);
+    check(M::Destination, [0.0, 0.25, 0.0, 0.5]);
+    check(M::SourceOver, [0.5, 0.125, 0.0, 0.75]);
+    check(M::DestinationOver, [0.25, 0.25, 0.0, 0.75]);
+    check(M::SourceIn, [0.25, 0.0, 0.0, 0.25]);
+    check(M::DestinationIn, [0.0, 0.125, 0.0, 0.25]);
+    check(M::SourceOut, [0.25, 0.0, 0.0, 0.25]);
+    check(M::DestinationOut, [0.0, 0.125, 0.0, 0.25]);
+    check(M::SourceAtop, [0.25, 0.125, 0.0, 0.5]);
+    check(M::DestinationAtop, [0.25, 0.125, 0.0, 0.5]);
+    check(M::Xor, [0.25, 0.125, 0.0, 0.5]);
+    check(M::Plus, [0.5, 0.25, 0.0, 1.0]);
+
+    // Semi-transparent premultiplied blend math (W3C Compositing 1).
+    check(M::Multiply, [0.25, 0.125, 0.0, 0.75]);
+    check(M::Screen, [0.5, 0.25, 0.0, 0.75]);
+
+    // Opaque blends match the W3C formulas exactly.
+    let backdrop = [0.25, 0.5, 0.75, 1.0];
+    let source = [0.8, 0.2, 0.6, 1.0];
+    let blend = |mode: M, expected: [f32; 3]| {
+        assert_rgba(
+            composite_layers(backdrop, source, mode),
+            [expected[0], expected[1], expected[2], 1.0],
+        );
+    };
+    blend(M::Multiply, [0.2, 0.1, 0.45]);
+    blend(M::Screen, [0.85, 0.6, 0.9]);
+    blend(M::Darken, [0.25, 0.2, 0.6]);
+    blend(M::Lighten, [0.8, 0.5, 0.75]);
+    blend(M::ColorDodge, [1.0, 0.625, 1.0]);
+    blend(M::ColorBurn, [0.0625, 0.0, 0.583333]);
+    blend(M::HardLight, [0.7, 0.2, 0.8]);
+    blend(M::Overlay, [0.4, 0.2, 0.8]);
+    blend(M::SoftLight, [0.4, 0.35, 0.773205]);
+    blend(M::Difference, [0.55, 0.3, 0.15]);
+    blend(M::Exclusion, [0.65, 0.5, 0.45]);
+    blend(M::Hue, [0.765833, 0.265833, 0.599167]);
+    blend(M::Saturation, [0.2095, 0.5095, 0.8095]);
+    blend(M::Color, [0.8285, 0.2285, 0.6285]);
+    blend(M::Luminosity, [0.2215, 0.4715, 0.7215]);
+
+    // Transparent source leaves the backdrop unchanged under blend modes.
+    for mode in [
+        M::Multiply,
+        M::Screen,
+        M::SoftLight,
+        M::Hue,
+        M::Saturation,
+        M::Color,
+        M::Luminosity,
+    ] {
+        assert_eq!(
+            composite_layers(backdrop, [0.0; 4], mode),
+            backdrop,
+            "{mode:?} with zero-alpha source"
+        );
+    }
+    // Blending over a transparent backdrop yields the source unchanged.
+    for mode in [M::Multiply, M::Screen, M::SoftLight, M::Hue, M::Luminosity] {
+        assert_rgba(composite_layers([0.0; 4], source, mode), source);
+    }
 }
 
 #[test]
@@ -237,16 +511,72 @@ fn bidi_visual_order_reverses_rtl_runs_and_rtl_base_lines() {
     assert_eq!(starts, vec![0, 1, 2, 6, 5, 4, 3, 7, 8, 9, 10]);
     assert_eq!(bidi_visual_col(&line, 11, 3), 6);
     assert_eq!(bidi_visual_col(&line, 11, 0), 0);
-    // RTL paragraph: the whole line reverses.
+    // RTL paragraph: the LTR run keeps its internal order (level 2) and
+    // moves to the visual left, followed by the reversed Hebrew run.
     let line = line_from("שלום abc");
     let starts: Vec<usize> = bidi_visual_order(&line, 8).iter().map(|u| u.0).collect();
-    assert_eq!(starts, vec![7, 6, 5, 4, 3, 2, 1, 0]);
+    assert_eq!(starts, vec![5, 6, 7, 4, 3, 2, 1, 0]);
     // Pure LTR is the identity.
     let line = line_from("plain text");
     let starts: Vec<usize> = bidi_visual_order(&line, 10).iter().map(|u| u.0).collect();
     assert_eq!(starts, (0..10).collect::<Vec<_>>());
-    assert!(!line_has_rtl(&line, 10));
-    assert!(line_has_rtl(&line_from("aשלום"), 5));
+    assert!(!line_needs_bidi(&line, 10));
+    assert!(line_needs_bidi(&line_from("aשלום"), 5));
+}
+
+#[test]
+fn bidi_explicit_embeddings_overrides_isolates_and_controls() {
+    let mut term = Terminal::new(10, 2);
+    // RLO ... PDF forces the LTR letters into reverse visual order.
+    for ch in "a \u{202E}abc\u{202C} b".chars() {
+        term.put_char(ch);
+    }
+    let line = term.line(0).expect("row 0");
+    let order: Vec<usize> = bidi_visual_order(line, 7).iter().map(|u| u.0).collect();
+    assert_eq!(order, vec![0, 1, 4, 3, 2, 5, 6]);
+    assert_eq!(line[1].grapheme_tail(), &['\u{202E}']);
+    assert_eq!(line[4].grapheme_tail(), &['\u{202C}']);
+
+    // A leading control is kept as a cell prefix, survives printing the
+    // first base scalar, and is applied to that scalar too.
+    let mut term = Terminal::new(8, 2);
+    for ch in "\u{202E}abc\u{202C} x".chars() {
+        term.put_char(ch);
+    }
+    let line = term.line(0).expect("row 0");
+    assert_eq!(line[0].bidi_prefix(), &['\u{202E}']);
+    assert_eq!(line[0].ch, 'a');
+    let order: Vec<usize> = bidi_visual_order(line, 5).iter().map(|u| u.0).collect();
+    assert_eq!(order, vec![2, 1, 0, 3, 4]);
+
+    // Isolate: the Hebrew run inside LRI/PDI reverses in place without
+    // disturbing the surrounding LTR text.
+    let mut term = Terminal::new(12, 2);
+    for ch in "a \u{2067}שלום\u{2069} b".chars() {
+        term.put_char(ch);
+    }
+    let line = term.line(0).expect("row 0");
+    let order: Vec<usize> = bidi_visual_order(line, 8).iter().map(|u| u.0).collect();
+    assert_eq!(order, vec![0, 1, 5, 4, 3, 2, 6, 7]);
+
+    // RTL base line: brackets resolve to an odd level and mirror (UAX #9 L4).
+    let mut term = Terminal::new(10, 2);
+    for ch in "ש(abc)".chars() {
+        term.put_char(ch);
+    }
+    let line = term.line(0).expect("row 0");
+    let bidi = BidiLine::new(line, 6);
+    assert!(bidi.has_rtl());
+    let paren = line.iter().position(|cell| cell.ch == '(').expect("paren");
+    assert!(bidi.is_rtl(paren));
+    assert_eq!(
+        unicode_bidi_mirroring::get_mirrored('('),
+        Some(')'),
+        "mirroring table must provide the opening bracket pair"
+    );
+    // Hidden controls must not leak into grapheme tails drawn as marks.
+    assert!(is_grapheme_format_control('\u{202E}'));
+    assert!(is_grapheme_format_control('\u{2069}'));
 }
 
 #[test]
@@ -268,6 +598,39 @@ fn bidi_visual_order_keeps_wide_units_intact() {
     // left edge; the first logical Hebrew char lands at visual col 5.
     assert_eq!(bidi_visual_col(&line, 6, 0), 0);
     assert_eq!(bidi_visual_col(&line, 6, 2), 5);
+}
+
+#[test]
+fn rtl_line_renders_and_prefix_control_invalidates_row_cache() {
+    let Ok(mut renderer) = Renderer::new(None) else {
+        return;
+    };
+    let mut term = Terminal::new(6, 2);
+    for ch in "abc".chars() {
+        term.put_char(ch);
+    }
+    let (cell_w, cell_h) = renderer.cell_size();
+    let width = cell_w * 6 + config::BORDER_PX * 2;
+    let height = cell_h * 2 + config::BORDER_PX * 2;
+    let mut first = vec![0u32; width * height];
+    let _ = renderer.render(&term, &mut first, width, height, None, None, true);
+
+    // Without touching any cell scalar, insert RLO as a leading prefix on
+    // cell 0: the row becomes visually reversed, so its cache hash must
+    // change and the RTL render path must repaint row 0.
+    term.carriage_return();
+    term.put_char('\u{202E}');
+    assert_eq!(term.line(0).expect("row 0")[0].bidi_prefix(), &['\u{202E}']);
+    assert_eq!(term.line(0).expect("row 0")[0].ch, 'a');
+    let mut second = vec![0u32; width * height];
+    let damage = renderer.render(&term, &mut second, width, height, None, None, true);
+    assert!(
+        damage
+            .iter()
+            .any(|&(y0, _)| y0 < config::BORDER_PX + cell_h),
+        "prefix-only bidi change must damage row 0: {damage:?}"
+    );
+    assert_ne!(first, second, "RTL reordering should change the row pixels");
 }
 
 #[test]

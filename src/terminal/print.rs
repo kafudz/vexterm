@@ -3,6 +3,14 @@
 
 use super::*;
 
+/// Zero-width UAX #9 formatting characters (ALM, LRM/RLM, LRE..RLO, isolates).
+fn is_bidi_format_control(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x061c | 0x200e | 0x200f | 0x202a..=0x202e | 0x2066..=0x2069
+    )
+}
+
 impl Terminal {
     pub fn put_char(&mut self, ch: char) {
         if self.printer.transparent {
@@ -75,6 +83,7 @@ impl Terminal {
                     normalize_wide_cells(line, blank);
                 }
             }
+            let previous = line.get(col).copied();
             clear_wide_pair_at(line, col, blank);
             if effective_width == 2 && col + 1 < cols {
                 clear_wide_pair_at(line, col + 1, blank);
@@ -86,6 +95,9 @@ impl Terminal {
                     ch
                 };
                 *cell = Cell::new(rendered_ch, style, false);
+                if let Some(previous) = previous.as_ref() {
+                    cell.copy_prefix_from(previous);
+                }
             }
             if effective_width == 2 && col + 1 < cols {
                 if let Some(cell) = line.get_mut(col + 1) {
@@ -216,7 +228,12 @@ impl Terminal {
     }
 
     fn put_combining_mark(&mut self, mark: char) {
-        let needs_dotted_circle = {
+        // UAX #9 format controls are zero-width and invisible: they never
+        // produce a dotted circle and are kept in the cell's bidi prefix
+        // (at the start of a row, before the first visible base scalar) or
+        // in the preceding cell's tail (mid-row, where they logically sit).
+        let bidi_control = is_bidi_format_control(mark);
+        let needs_dotted_circle = !bidi_control && {
             let screen = self.screen();
             !screen.wrap_pending && screen.col == 0
         };
@@ -227,6 +244,12 @@ impl Terminal {
         let cols = self.cols;
         let screen = self.screen_mut();
         let row = screen.row;
+        if bidi_control && !screen.wrap_pending && screen.col == 0 {
+            if let Some(cell) = screen.lines.get_mut(row).and_then(|line| line.get_mut(0)) {
+                let _ = cell.push_prefix_scalar(mark);
+            }
+            return;
+        }
         let at_right_margin_without_wrap = !auto_wrap && screen.col == cols.saturating_sub(1);
         let mut col = if screen.wrap_pending || at_right_margin_without_wrap {
             screen.col

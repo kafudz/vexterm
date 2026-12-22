@@ -14,6 +14,25 @@ here.
 
 ## Unreleased
 
+- Full UAX #9 bidirectional text rendering via `unicode-bidi` 0.3.18 and
+  `unicode-bidi-mirroring` 0.4: explicit embeddings, overrides and isolates
+  (LRE/RLE/LRO/RLO/PDF/LRI/RLI/FSI/PDI), weak/neutral/implicit resolution,
+  L1/L2 reordering (including RTL base paragraphs, so `שלום abc` now draws
+  as `abc םולש`), and L4 bracket mirroring at odd levels. Bidi format
+  controls are zero-width, invisible, excluded from shaping, and never
+  insert a dotted circle; cells stay in logical order for selection/copy
+  and wide cells remain atomic. Purely LTR rows keep the fast path.
+- COLRv1 gradient fidelity: linear gradients honor the `p2` rotation point
+  and reject ill-formed geometry; radial gradients implement the WHATWG
+  two-circle conical algorithm with focal points (largest `ω` wins) and
+  transparent unpainted cone/strip regions; sweep gradients handle
+  inverted start/end angles; `pad`/`repeat`/`reflect` extend operates over
+  the stops' actual `[min, max]` interval, including duplicate offsets.
+- COLRv1 `PaintComposite` now supports all 28 composite modes: Porter-Duff
+  variants, `Plus` clamped additive, every separable blend mode
+  (multiply/screen/overlay/darken/lighten/color-dodge/color-burn/hard-light/
+  soft-light/difference/exclusion), and non-separable HSL blends
+  (hue/saturation/color/luminosity) using sRGB W3C formulas.
 - Fixed the `░▒▓` lead-in of Starship presets (tokyo-night and others)
   rendering as a diagonal wedge: shade glyphs U+2591..2593 are now drawn
   as uniform 25% / 50% / 75% blends of the foreground over the cell

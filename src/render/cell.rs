@@ -81,6 +81,9 @@ fn row_content_hash(
         for mark in cell.grapheme_tail() {
             mix_hash(&mut hash, u64::from(*mark as u32) ^ 0x7000);
         }
+        for control in cell.bidi_prefix() {
+            mix_hash(&mut hash, u64::from(*control as u32) ^ 0x7100);
+        }
         if cell_is_selected(selection, rect_selection, row, col, cell) {
             mix_hash(&mut hash, 0x5e1e_c700);
         }
@@ -344,15 +347,15 @@ impl Renderer {
         damage
     }
 
-    /// Scalar draw path for lines containing right-to-left text: cells are
-    /// drawn in visual (bidi-reordered) order without shaped runs, while
-    /// selection/copy semantics stay in logical order.
+    /// Scalar draw path for lines with resolved RTL levels: cells are drawn
+    /// in UAX #9 visual order without shaped runs, brackets are mirrored
+    /// (UAX #9 L4) at odd levels, and selection/copy stay in logical order.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_line_bidi(
         &mut self,
         line: &[Cell],
         row: usize,
-        limit: usize,
+        bidi: &BidiLine,
         pixels: &mut [u32],
         width: usize,
         height: usize,
@@ -363,7 +366,7 @@ impl Renderer {
         let border = config::BORDER_PX;
         let y = border.saturating_add(row.saturating_mul(self.cell_height));
         let mut visual_col = 0_usize;
-        for (start, unit_width) in bidi_visual_order(line, limit) {
+        for &(start, unit_width) in bidi.order() {
             let Some(cell) = line.get(start) else {
                 break;
             };
@@ -372,8 +375,14 @@ impl Renderer {
                 break;
             }
             let selected = cell_is_selected(selection, rect_selection, row, start, cell);
+            let mut draw_cell = *cell;
+            if bidi.is_rtl(start) {
+                if let Some(mirrored) = unicode_bidi_mirroring::get_mirrored(draw_cell.ch) {
+                    draw_cell.ch = mirrored;
+                }
+            }
             self.render_cell(
-                cell,
+                &draw_cell,
                 CellRenderTarget {
                     pixels: &mut *pixels,
                     width,
@@ -401,19 +410,22 @@ impl Renderer {
             blink_on,
         } = target;
         let limit = cols.min(line.len());
-        if line_has_rtl(line, limit) {
-            self.render_line_bidi(
-                line,
-                row,
-                limit,
-                pixels,
-                width,
-                height,
-                selection,
-                rect_selection,
-                blink_on,
-            );
-            return;
+        if line_needs_bidi(line, limit) {
+            let bidi = BidiLine::new(line, limit);
+            if bidi.has_rtl() {
+                self.render_line_bidi(
+                    line,
+                    row,
+                    &bidi,
+                    pixels,
+                    width,
+                    height,
+                    selection,
+                    rect_selection,
+                    blink_on,
+                );
+                return;
+            }
         }
         let border = config::BORDER_PX;
         let y = border.saturating_add(row.saturating_mul(self.cell_height));
@@ -736,7 +748,14 @@ impl Renderer {
                             .saturating_add(cell.grapheme_tail().len().saturating_mul(4)),
                     );
                     cluster.push(cell.ch);
-                    cluster.extend(cell.grapheme_tail().iter().copied());
+                    // UAX #9 format controls are zero-width and invisible;
+                    // keep them out of shaping/emoji text.
+                    cluster.extend(
+                        cell.grapheme_tail()
+                            .iter()
+                            .copied()
+                            .filter(|ch| !is_bidi_control(*ch)),
+                    );
                     self.draw_color_emoji_cluster(
                         &cluster,
                         ColorEmojiRenderTarget {
@@ -752,7 +771,8 @@ impl Renderer {
                 };
 
             if !special_rendered && !color_emoji_rendered {
-                let shaped = if cell.grapheme_tail().is_empty() {
+                let has_drawable_tail = cell.grapheme_tail().iter().any(|ch| !is_bidi_control(*ch));
+                let shaped = if !has_drawable_tail {
                     false
                 } else {
                     let mut cluster = String::with_capacity(
@@ -761,7 +781,12 @@ impl Renderer {
                             .saturating_add(cell.grapheme_tail().len().saturating_mul(4)),
                     );
                     cluster.push(cell.ch);
-                    cluster.extend(cell.grapheme_tail().iter().copied());
+                    cluster.extend(
+                        cell.grapheme_tail()
+                            .iter()
+                            .copied()
+                            .filter(|ch| !is_bidi_control(*ch)),
+                    );
                     self.draw_shaped_cluster(
                         &cluster,
                         ShapedRenderTarget {

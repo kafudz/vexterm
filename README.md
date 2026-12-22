@@ -46,13 +46,15 @@ default `$XDG_RUNTIME_DIR/vexterm-printer.log`, falling back to
 `/tmp/vexterm-printer.log`; opened `O_NOFOLLOW` with `0600` perms), window
 operations (`CSI …t` reports and
 resizes), DECRQSS status reports (`DCS $q … ST` for cursor style, SGR
-attributes, and scroll region), sixel images, simplified bidirectional text (unified RTL run
-reversal at draw time; logical order preserved for copy), and COLRv1 color
-fonts via a bounded painter fallback (solid/gradient fills, transforms,
-clips, layers; separable blend modes fall back to SourceOver).
-
-Not yet: full UAX #9 bidi embedding, COLRv1 gradient focal points, extensive
-COLR blend modes.
+attributes, and scroll region), sixel images, full UAX #9 bidirectional
+text at draw time (`unicode-bidi`: explicit embeddings/overrides/isolates,
+weak/neutral/implicit resolution, L1/L2 reordering, L4 bracket mirroring;
+bidi format controls are zero-width and hidden; logical order is preserved
+for copy/selection and wide cells stay atomic), and COLRv1 color fonts via a
+bounded painter fallback (solid, three-point linear, two-circle focal-point
+radial, and sweep gradients with pad/repeat/reflect over the stops' own
+interval; transforms, clips, layers, and all COLR composite modes —
+Porter-Duff, Plus, separable and non-separable HSL blends in sRGB).
 
 ## License
 

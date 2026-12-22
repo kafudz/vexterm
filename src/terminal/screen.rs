@@ -10,6 +10,9 @@ pub struct Cell {
     pub(super) width: u8,
     pub(super) cluster_tail: [char; MAX_COMBINING_MARKS_PER_CELL],
     pub(super) cluster_len: u8,
+    /// Number of leading scalars in `cluster_tail` that are UAX #9 format
+    /// controls emitted before this cell's base scalar (zero-width).
+    pub(super) prefix_len: u8,
 }
 
 impl Cell {
@@ -26,6 +29,7 @@ impl Cell {
             width,
             cluster_tail: ['\0'; MAX_COMBINING_MARKS_PER_CELL],
             cluster_len: 0,
+            prefix_len: 0,
         }
     }
 
@@ -62,7 +66,16 @@ impl Cell {
 
     /// Scalars following the grapheme's base, kept inline and bounded.
     pub fn grapheme_tail(&self) -> &[char] {
-        &self.cluster_tail[..usize::from(self.cluster_len).min(MAX_COMBINING_MARKS_PER_CELL)]
+        let len = usize::from(self.cluster_len).min(MAX_COMBINING_MARKS_PER_CELL);
+        let start = usize::from(self.prefix_len).min(len);
+        &self.cluster_tail[start..len]
+    }
+
+    /// Leading UAX #9 format controls emitted before this cell's base scalar.
+    /// They sit in the same inline storage but are hidden from shaping/drawing.
+    pub fn bidi_prefix(&self) -> &[char] {
+        let end = usize::from(self.prefix_len).min(MAX_COMBINING_MARKS_PER_CELL);
+        &self.cluster_tail[..end]
     }
 
     /// Compatibility accessor retained for existing consumers and tests.
@@ -72,12 +85,42 @@ impl Cell {
 
     pub(super) fn push_grapheme_scalar(&mut self, scalar: char) -> bool {
         let index = usize::from(self.cluster_len);
-        if index >= MAX_COMBINING_MARKS_PER_CELL {
+        if index >= MAX_COMBINING_MARKS_PER_CELL || usize::from(self.prefix_len) > index {
             return false;
         }
         self.cluster_tail[index] = scalar;
         self.cluster_len += 1;
         true
+    }
+
+    /// Insert a zero-width UAX #9 control before this cell's base scalar.
+    /// Existing grapheme-tail scalars are shifted right to keep the prefix
+    /// region contiguous.
+    pub(super) fn push_prefix_scalar(&mut self, scalar: char) -> bool {
+        let boundary = usize::from(self.prefix_len);
+        let len = usize::from(self.cluster_len);
+        if len >= MAX_COMBINING_MARKS_PER_CELL || boundary > len {
+            return false;
+        }
+        let mut index = len;
+        while index > boundary {
+            self.cluster_tail[index] = self.cluster_tail[index - 1];
+            index -= 1;
+        }
+        self.cluster_tail[boundary] = scalar;
+        self.prefix_len += 1;
+        self.cluster_len += 1;
+        true
+    }
+
+    /// Carry the leading bidi controls of an overwritten cell onto the new
+    /// cell written at the same column (so a control emitted at the start of
+    /// a line survives printing the first visible character there).
+    pub(super) fn copy_prefix_from(&mut self, other: &Cell) {
+        let len = usize::from(other.prefix_len).min(MAX_COMBINING_MARKS_PER_CELL);
+        self.cluster_tail[..len].copy_from_slice(&other.cluster_tail[..len]);
+        self.prefix_len = len as u8;
+        self.cluster_len = len as u8;
     }
 
     pub(super) fn cluster_with_scalar(

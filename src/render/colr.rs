@@ -127,9 +127,11 @@ pub(super) enum ColrFill {
         stops: Vec<(f32, [f32; 4])>,
         x0: f32,
         y0: f32,
-        dx: f32,
-        dy: f32,
-        len2: f32,
+        /// Rotation vector p2 - p0: colors project parallel to it.
+        wx: f32,
+        wy: f32,
+        /// `cross(p1 - p0, p2 - p0)`; zero means the gradient is ill-formed.
+        denom: f32,
         extend: ttf_parser::colr::GradientExtend,
     },
     Radial {
@@ -137,7 +139,9 @@ pub(super) enum ColrFill {
         x0: f32,
         y0: f32,
         r0: f32,
-        inv_r: f32,
+        x1: f32,
+        y1: f32,
+        r1: f32,
         extend: ttf_parser::colr::GradientExtend,
     },
     Sweep {
@@ -159,28 +163,31 @@ impl ColrFill {
                 stops,
                 x0,
                 y0,
-                dx,
-                dy,
-                len2,
+                wx,
+                wy,
+                denom,
                 extend,
             } => {
-                if *len2 <= f32::EPSILON {
-                    return Self::stop_color(stops, 0.0);
+                if !denom.is_finite() || denom.abs() <= f32::EPSILON {
+                    return [0.0; 4];
                 }
-                let t = ((fx - x0) * dx + (fy - y0) * dy) / len2;
-                Self::stop_color(stops, Self::apply_extend(t, *extend))
+                let t = ((fx - x0) * wy - (fy - y0) * wx) / denom;
+                Self::color_line(stops, t, *extend)
             }
             Self::Radial {
                 stops,
                 x0,
                 y0,
                 r0,
-                inv_r,
+                x1,
+                y1,
+                r1,
                 extend,
             } => {
-                let dist = ((fx - x0) * (fx - x0) + (fy - y0) * (fy - y0)).sqrt();
-                let t = (dist - r0) * inv_r;
-                Self::stop_color(stops, Self::apply_extend(t, *extend))
+                let Some(t) = radial_parameter(*x0, *y0, *r0, *x1, *y1, *r1, fx, fy) else {
+                    return [0.0; 4];
+                };
+                Self::color_line(stops, t, *extend)
             }
             Self::Sweep {
                 stops,
@@ -190,62 +197,373 @@ impl ColrFill {
                 span,
                 extend,
             } => {
-                let angle = (fy - cy).atan2(fx - cx).to_degrees();
-                let mut t = if *span > f32::EPSILON {
-                    (angle - start) / span
-                } else {
-                    0.0
-                };
-                if *extend == GradientExtend::Repeat {
-                    t = t.rem_euclid(1.0);
-                } else if *extend == GradientExtend::Reflect {
-                    let m = t.rem_euclid(2.0);
-                    t = if m > 1.0 { 2.0 - m } else { m };
+                if span.abs() <= f32::EPSILON {
+                    if matches!(extend, GradientExtend::Repeat | GradientExtend::Reflect) {
+                        return [0.0; 4];
+                    }
+                    return Self::color_line(stops, 0.0, *extend);
                 }
-                Self::stop_color(stops, t.clamp(0.0, 1.0))
+                // COLRv1 sweep angles: counter-clockwise degrees from +x,
+                // sampled over [0, 360).
+                let angle = (fy - cy).atan2(fx - cx).to_degrees().rem_euclid(360.0);
+                let t = (angle - start) / span;
+                Self::color_line(stops, t, *extend)
             }
         }
     }
 
-    pub(super) fn apply_extend(t: f32, extend: ttf_parser::colr::GradientExtend) -> f32 {
+    /// Maps a gradient parameter through the color line's extend mode.
+    /// The extend interval is the stops' own `[min offset, max offset]`, not
+    /// `[0, 1]` (COLRv1 stops may lie anywhere in `[-2, 2)`).
+    pub(super) fn color_line(
+        stops: &[(f32, [f32; 4])],
+        t: f32,
+        extend: ttf_parser::colr::GradientExtend,
+    ) -> [f32; 4] {
         use ttf_parser::colr::GradientExtend;
-        match extend {
-            GradientExtend::Pad => t.clamp(0.0, 1.0),
-            GradientExtend::Repeat => t.rem_euclid(1.0),
-            GradientExtend::Reflect => {
-                let m = t.rem_euclid(2.0);
-                if m > 1.0 {
-                    2.0 - m
-                } else {
-                    m
+        let Some(&(first_offset, first_color)) = stops.first() else {
+            return [0.0; 4];
+        };
+        let (last_offset, last_color) =
+            stops.last().copied().unwrap_or((first_offset, first_color));
+        let span = last_offset - first_offset;
+        if span <= f32::EPSILON {
+            return match extend {
+                GradientExtend::Pad => {
+                    if t < first_offset {
+                        first_color
+                    } else {
+                        last_color
+                    }
+                }
+                // All stops at one offset with repeat/reflect is ill-formed.
+                GradientExtend::Repeat | GradientExtend::Reflect => [0.0; 4],
+            };
+        }
+        let mapped = if !t.is_finite() {
+            if t > 0.0 {
+                last_offset
+            } else {
+                first_offset
+            }
+        } else {
+            match extend {
+                GradientExtend::Pad => t.clamp(first_offset, last_offset),
+                GradientExtend::Repeat => first_offset + (t - first_offset).rem_euclid(span),
+                GradientExtend::Reflect => {
+                    let period = 2.0 * span;
+                    let m = (t - first_offset).rem_euclid(period);
+                    first_offset + if m > span { period - m } else { m }
                 }
             }
-        }
+        };
+        Self::stop_color(stops, mapped)
     }
 
     pub(super) fn stop_color(stops: &[(f32, [f32; 4])], t: f32) -> [f32; 4] {
         let Some(first) = stops.first() else {
             return [0.0; 4];
         };
-        if t <= first.0 {
+        if t < first.0 {
             return first.1;
         }
-        for pair in stops.windows(2) {
-            let (o0, c0) = pair[0];
-            let (o1, c1) = pair[1];
-            if t <= o1 {
-                let span = (o1 - o0).max(f32::EPSILON);
-                let f = ((t - o0) / span).clamp(0.0, 1.0);
-                return [
-                    c0[0] + (c1[0] - c0[0]) * f,
-                    c0[1] + (c1[1] - c0[1]) * f,
-                    c0[2] + (c1[2] - c0[2]) * f,
-                    c0[3] + (c1[3] - c0[3]) * f,
-                ];
+        // Duplicate offsets: the first stop in font order applies below the
+        // offset, the last applies at or above it. Since stops are stable
+        // sorted by offset, the rightmost stop with `offset <= t` gives the
+        // color at/above the offset and the left end of the next segment.
+        let index = stops.partition_point(|&(offset, _)| offset <= t);
+        let index = index.saturating_sub(1);
+        let (o0, c0) = stops[index];
+        let Some(&(o1, c1)) = stops.get(index + 1) else {
+            return c0;
+        };
+        let span = o1 - o0;
+        if span <= f32::EPSILON {
+            return c1;
+        }
+        let f = ((t - o0) / span).clamp(0.0, 1.0);
+        [
+            c0[0] + (c1[0] - c0[0]) * f,
+            c0[1] + (c1[1] - c0[1]) * f,
+            c0[2] + (c1[2] - c0[2]) * f,
+            c0[3] + (c1[3] - c0[3]) * f,
+        ]
+    }
+}
+
+/// Solves the COLRv1 two-circle radial gradient (the OpenType spec follows
+/// WHATWG Canvas `createRadialGradient()`): the color at a point is the
+/// parameter `omega` of the first circle in the sweep from `omega = +inf`
+/// downwards that passes through the point, where
+/// `c(omega) = c0 + omega * (c1 - c0)` and `r(omega) = r0 + omega * (r1 - r0)`.
+/// The largest valid `omega` (with `r(omega) > 0`) therefore wins, which is
+/// what produces focal-point gradients when the start circle is offset.
+/// Returns `None` when the point lies on no drawn circle (unpainted cone /
+/// strip exterior).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn radial_parameter(
+    x0: f32,
+    y0: f32,
+    r0: f32,
+    x1: f32,
+    y1: f32,
+    r1: f32,
+    px: f32,
+    py: f32,
+) -> Option<f32> {
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let dr = r1 - r0;
+    if dx == 0.0 && dy == 0.0 && dr == 0.0 {
+        return None; // identical circles: nothing is painted
+    }
+    let vx = px - x0;
+    let vy = py - y0;
+    let a = dx * dx + dy * dy - dr * dr;
+    let b = -2.0 * (vx * dx + vy * dy + r0 * dr);
+    let c = vx * vx + vy * vy - r0 * r0;
+    let scale = (dx * dx + dy * dy + dr * dr + r0 * r0 + vx * vx + vy * vy).max(1.0);
+    let eps = 1e-9 * scale;
+    let mut best: Option<f32> = None;
+    let mut consider = |omega: f32| {
+        if omega.is_finite() && r0 + omega * dr > 0.0 {
+            best = Some(match best {
+                Some(current) => current.max(omega),
+                None => omega,
+            });
+        }
+    };
+    if a.abs() <= eps {
+        if b.abs() > eps {
+            consider(-c / b);
+        } else if c.abs() <= eps {
+            // The point lies on every circle (the cone apex / focal point):
+            // the sweep starts at the end of the color line.
+            if dr > 0.0 {
+                return Some(f32::INFINITY);
+            }
+            if dr < 0.0 {
+                return Some(-r0 / dr);
+            }
+            return None;
+        }
+    } else {
+        let disc = b * b - 4.0 * a * c;
+        if disc >= 0.0 {
+            let root = disc.sqrt();
+            consider((-b + root) / (2.0 * a));
+            consider((-b - root) / (2.0 * a));
+        }
+    }
+    best
+}
+
+/// Composites a premultiplied RGBA `src` layer onto premultiplied `dst` using
+/// one of the 28 COLRv1 CompositeMode values (W3C Compositing and Blending
+/// Level 1, the spec's reference for PaintComposite).
+pub(super) fn composite_layers(
+    dst: [f32; 4],
+    src: [f32; 4],
+    mode: ttf_parser::colr::CompositeMode,
+) -> [f32; 4] {
+    use ttf_parser::colr::CompositeMode as M;
+    let sa = src[3].clamp(0.0, 1.0);
+    let da = dst[3].clamp(0.0, 1.0);
+    let over = |top: [f32; 4], bottom: [f32; 4]| -> [f32; 4] {
+        let keep = 1.0 - top[3].clamp(0.0, 1.0);
+        [
+            top[0] + bottom[0] * keep,
+            top[1] + bottom[1] * keep,
+            top[2] + bottom[2] * keep,
+            top[3] + bottom[3] * keep,
+        ]
+    };
+    let scale = |color: [f32; 4], k: f32| -> [f32; 4] {
+        [color[0] * k, color[1] * k, color[2] * k, color[3] * k]
+    };
+    let add = |a: [f32; 4], b: [f32; 4]| -> [f32; 4] {
+        [
+            (a[0] + b[0]).clamp(0.0, 1.0),
+            (a[1] + b[1]).clamp(0.0, 1.0),
+            (a[2] + b[2]).clamp(0.0, 1.0),
+            (a[3] + b[3]).clamp(0.0, 1.0),
+        ]
+    };
+    match mode {
+        M::Clear => [0.0; 4],
+        M::Source => src,
+        M::Destination => dst,
+        M::SourceOver => over(src, dst),
+        M::DestinationOver => over(dst, src),
+        M::SourceIn => scale(src, da),
+        M::DestinationIn => scale(dst, sa),
+        M::SourceOut => scale(src, 1.0 - da),
+        M::DestinationOut => scale(dst, 1.0 - sa),
+        M::SourceAtop => add(scale(src, da), scale(dst, 1.0 - sa)),
+        M::DestinationAtop => add(scale(dst, sa), scale(src, 1.0 - da)),
+        M::Xor => add(scale(src, 1.0 - da), scale(dst, 1.0 - sa)),
+        M::Plus => add(src, dst),
+        M::Screen
+        | M::Overlay
+        | M::Darken
+        | M::Lighten
+        | M::ColorDodge
+        | M::ColorBurn
+        | M::HardLight
+        | M::SoftLight
+        | M::Difference
+        | M::Exclusion
+        | M::Multiply
+        | M::Hue
+        | M::Saturation
+        | M::Color
+        | M::Luminosity => {
+            if sa <= 0.0 {
+                return dst;
+            }
+            let cs = [src[0] / sa, src[1] / sa, src[2] / sa];
+            let cb = if da > 0.0 {
+                [dst[0] / da, dst[1] / da, dst[2] / da]
+            } else {
+                [0.0; 3]
+            };
+            let blended = blend_color(cb, cs, mode);
+            let w_src = sa * (1.0 - da);
+            let w_blend = sa * da;
+            let w_dst = (1.0 - sa) * da;
+            let mut out = [0.0; 4];
+            for index in 0..3 {
+                out[index] = (w_src * cs[index] + w_blend * blended[index] + w_dst * cb[index])
+                    .clamp(0.0, 1.0);
+            }
+            out[3] = (sa + da * (1.0 - sa)).clamp(0.0, 1.0);
+            out
+        }
+    }
+}
+
+fn blend_color(cb: [f32; 3], cs: [f32; 3], mode: ttf_parser::colr::CompositeMode) -> [f32; 3] {
+    use ttf_parser::colr::CompositeMode as M;
+    match mode {
+        M::Hue => set_lum(set_sat(cs, saturation(cb)), luminance(cb)),
+        M::Saturation => set_lum(set_sat(cb, saturation(cs)), luminance(cb)),
+        M::Color => set_lum(cs, luminance(cb)),
+        M::Luminosity => set_lum(cb, luminance(cs)),
+        _ => [
+            blend_channel(cb[0], cs[0], mode),
+            blend_channel(cb[1], cs[1], mode),
+            blend_channel(cb[2], cs[2], mode),
+        ],
+    }
+}
+
+fn blend_channel(cb: f32, cs: f32, mode: ttf_parser::colr::CompositeMode) -> f32 {
+    use ttf_parser::colr::CompositeMode as M;
+    let screen = |a: f32, b: f32| a + b - a * b;
+    match mode {
+        M::Multiply => cb * cs,
+        M::Screen => screen(cb, cs),
+        M::Darken => cb.min(cs),
+        M::Lighten => cb.max(cs),
+        M::ColorDodge => {
+            if cb <= 0.0 {
+                0.0
+            } else if cs >= 1.0 {
+                1.0
+            } else {
+                (cb / (1.0 - cs)).min(1.0)
             }
         }
-        stops.last().map_or(first.1, |last| last.1)
+        M::ColorBurn => {
+            if cb >= 1.0 {
+                1.0
+            } else if cs <= 0.0 {
+                0.0
+            } else {
+                1.0 - ((1.0 - cb) / cs).min(1.0)
+            }
+        }
+        M::HardLight => {
+            if cs <= 0.5 {
+                cb * (2.0 * cs)
+            } else {
+                screen(cb, 2.0 * cs - 1.0)
+            }
+        }
+        M::Overlay => {
+            if cb <= 0.5 {
+                cs * (2.0 * cb)
+            } else {
+                screen(cs, 2.0 * cb - 1.0)
+            }
+        }
+        M::SoftLight => {
+            if cs <= 0.5 {
+                cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb)
+            } else {
+                let d = if cb <= 0.25 {
+                    ((16.0 * cb - 12.0) * cb + 4.0) * cb
+                } else {
+                    cb.max(0.0).sqrt()
+                };
+                cb + (2.0 * cs - 1.0) * (d - cb)
+            }
+        }
+        M::Difference => (cb - cs).abs(),
+        M::Exclusion => cb + cs - 2.0 * cb * cs,
+        _ => cs,
     }
+}
+
+fn luminance(color: [f32; 3]) -> f32 {
+    0.3 * color[0] + 0.59 * color[1] + 0.11 * color[2]
+}
+
+fn saturation(color: [f32; 3]) -> f32 {
+    color[0].max(color[1]).max(color[2]) - color[0].min(color[1]).min(color[2])
+}
+
+fn clip_color(mut color: [f32; 3]) -> [f32; 3] {
+    let l = luminance(color);
+    let n = color[0].min(color[1]).min(color[2]);
+    let x = color[0].max(color[1]).max(color[2]);
+    if n < 0.0 {
+        let d = l - n;
+        if d.abs() > f32::EPSILON {
+            for value in &mut color {
+                *value = l + (*value - l) * l / d;
+            }
+        }
+    }
+    if x > 1.0 {
+        let d = x - l;
+        if d.abs() > f32::EPSILON {
+            for value in &mut color {
+                *value = l + (*value - l) * (1.0 - l) / d;
+            }
+        }
+    }
+    color
+}
+
+fn set_lum(color: [f32; 3], l: f32) -> [f32; 3] {
+    let d = l - luminance(color);
+    clip_color([color[0] + d, color[1] + d, color[2] + d])
+}
+
+fn set_sat(mut color: [f32; 3], s: f32) -> [f32; 3] {
+    let mut order = [0_usize, 1, 2];
+    order.sort_by(|&a, &b| color[a].total_cmp(&color[b]));
+    let (min, mid, max) = (order[0], order[1], order[2]);
+    if color[max] > color[min] {
+        color[mid] = (color[mid] - color[min]) * s / (color[max] - color[min]);
+        color[max] = s;
+    } else {
+        color[mid] = 0.0;
+        color[max] = 0.0;
+    }
+    color[min] = 0.0;
+    color
 }
 
 pub(super) fn colr_stops(
@@ -296,10 +614,10 @@ pub(super) fn sample_mask_bilinear(
 
 /// Bounded COLRv1 painter over a fixed canvas: the glyph origin sits at
 /// `(origin_x, origin_y)`, font units scale by `raster_size / units_per_em`
-/// with the y axis flipped. Supports solid/linear/radial/sweep fills,
-/// transform and clip stacks, and layered compositing (non-Port-Duff and
-/// separable blend modes fall back to SourceOver). Gradients use the
-/// start-axis/focal-center approximation documented in `ColrFill`.
+/// with the y axis flipped. Supports solid/linear/radial/sweep fills with
+/// the COLRv1 color-line extend modes, the three-point linear rotation
+/// point, the WHATWG two-circle radial gradient with focal points, transform
+/// and clip stacks, and all PaintComposite Porter-Duff and blend modes.
 pub(super) struct ColrPainter<'a> {
     context: &'a mut ScaleContext,
     font_ref: SwashFontRef<'a>,
@@ -529,21 +847,38 @@ impl ttf_parser::colr::Painter<'_> for ColrPainter<'_> {
                 f32::from(color.blue) / 255.0,
                 f32::from(color.alpha) / 255.0,
             ]),
-            Paint::LinearGradient(g) => ColrFill::Linear {
-                stops: colr_stops(g.stops(0, &[])),
-                x0: g.x0,
-                y0: g.y0,
-                dx: g.x1 - g.x0,
-                dy: g.y1 - g.y0,
-                len2: (g.x1 - g.x0) * (g.x1 - g.x0) + (g.y1 - g.y0) * (g.y1 - g.y0),
-                extend: g.extend,
-            },
+            Paint::LinearGradient(g) => {
+                // p2 rotates the projection direction: colors are constant
+                // along lines parallel to p0-p2, and p1 pins stop offset 1.
+                let wx = g.x2 - g.x0;
+                let wy = g.y2 - g.y0;
+                let dx = g.x1 - g.x0;
+                let dy = g.y1 - g.y0;
+                let denom = dx * wy - dy * wx;
+                let scale = (wx * wx + wy * wy).sqrt() * (dx * dx + dy * dy).sqrt();
+                let denom = if scale <= f32::EPSILON || denom.abs() <= 1e-6 * scale {
+                    0.0
+                } else {
+                    denom
+                };
+                ColrFill::Linear {
+                    stops: colr_stops(g.stops(0, &[])),
+                    x0: g.x0,
+                    y0: g.y0,
+                    wx,
+                    wy,
+                    denom,
+                    extend: g.extend,
+                }
+            }
             Paint::RadialGradient(g) => ColrFill::Radial {
                 stops: colr_stops(g.stops(0, &[])),
                 x0: g.x0,
                 y0: g.y0,
                 r0: g.r0,
-                inv_r: 1.0 / (g.r1 - g.r0).max(f32::EPSILON),
+                x1: g.x1,
+                y1: g.y1,
+                r1: g.r1,
                 extend: g.extend,
             },
             Paint::SweepGradient(g) => {
@@ -604,7 +939,6 @@ impl ttf_parser::colr::Painter<'_> for ColrPainter<'_> {
     }
 
     fn pop_layer(&mut self) {
-        use ttf_parser::colr::CompositeMode;
         let Some((top, mode)) = self.layers.pop() else {
             return;
         };
@@ -612,45 +946,7 @@ impl ttf_parser::colr::Painter<'_> for ColrPainter<'_> {
             return;
         };
         for idx in 0..dst.len() {
-            let src = top[idx];
-            let d = &mut dst[idx];
-            *d = match mode {
-                CompositeMode::Clear => [0.0; 4],
-                CompositeMode::Source => src,
-                CompositeMode::Destination => *d,
-                CompositeMode::DestinationOver => {
-                    let a = d[3] + src[3] * (1.0 - d[3]);
-                    [
-                        d[0] + src[0] * (1.0 - d[3]),
-                        d[1] + src[1] * (1.0 - d[3]),
-                        d[2] + src[2] * (1.0 - d[3]),
-                        a,
-                    ]
-                }
-                CompositeMode::SourceIn => {
-                    [src[0] * d[3], src[1] * d[3], src[2] * d[3], src[3] * d[3]]
-                }
-                CompositeMode::DestinationIn => {
-                    [d[0] * src[3], d[1] * src[3], d[2] * src[3], d[3] * src[3]]
-                }
-                CompositeMode::SourceOut => {
-                    let k = 1.0 - d[3];
-                    [src[0] * k, src[1] * k, src[2] * k, src[3] * k]
-                }
-                CompositeMode::DestinationOut => {
-                    let k = 1.0 - src[3];
-                    [d[0] * k, d[1] * k, d[2] * k, d[3] * k]
-                }
-                _ => {
-                    let keep = 1.0 - src[3];
-                    [
-                        src[0] + d[0] * keep,
-                        src[1] + d[1] * keep,
-                        src[2] + d[2] * keep,
-                        src[3] + d[3] * keep,
-                    ]
-                }
-            };
+            dst[idx] = composite_layers(dst[idx], top[idx], mode);
         }
     }
 
