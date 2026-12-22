@@ -12,7 +12,7 @@ import are collected under “Since the reviewed 0.1.1 baseline”
 instead of being attributed to a tagged release that does not exist
 here.
 
-## Unreleased
+## 0.3.5 (tag `v0.3.5`)
 
 - Full UAX #9 bidirectional text rendering via `unicode-bidi` 0.3.18 and
   `unicode-bidi-mirroring` 0.4: explicit embeddings, overrides and isolates
