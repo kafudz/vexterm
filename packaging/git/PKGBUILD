@@ -1,0 +1,75 @@
+# Maintainer: kafudz
+# Builds the VCS package from the GitHub repository (latest default branch).
+# Usage:
+#
+#   cd packaging/git && makepkg -si
+#
+# Use packaging/local/PKGBUILD to package the local source tree instead.
+pkgname=vexterm-git
+pkgver=0.3.5.2.g90955eb
+pkgrel=1
+pkgdesc='Small, memory-safe terminal emulator in Rust, ported from suckless st'
+arch=('x86_64' 'aarch64')
+url='https://github.com/kafudz/vexterm'
+license=('MIT')
+provides=('vexterm')
+conflicts=('vexterm' 'strust')
+depends=('gcc-libs' 'glibc' 'libxkbcommon' 'wayland' 'libx11' 'libxcb' 'ttf-dejavu')
+makedepends=('cargo' 'git' 'ncurses')
+optdepends=('ttf-jetbrains-mono-nerd: default primary font (JetBrainsMono Nerd Font Mono)'
+            'fontconfig: resolve font names given to -f'
+            'noto-fonts-emoji: color emoji glyph coverage'
+            'noto-fonts-cjk: full Pan-CJK fallback glyph coverage (about 299 MiB installed)'
+            'adobe-source-han-sans-cn-fonts: Simplified Chinese fallback glyphs'
+            'adobe-source-han-sans-jp-fonts: Japanese fallback glyphs'
+            'adobe-source-han-sans-kr-fonts: Korean fallback glyphs'
+            'adobe-source-han-sans-tw-fonts: Traditional Chinese (Taiwan) fallback glyphs'
+            'adobe-source-han-sans-hk-fonts: Traditional Chinese (Hong Kong) fallback glyphs'
+            'wqy-microhei: compact Chinese outline fallback')
+source=("vexterm::git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$srcdir/vexterm"
+  if desc="$(git describe --long --tags --abbrev=7 2>/dev/null)"; then
+    printf '%s' "${desc#v}" | sed 's/-/./g'
+  else
+    printf 'r%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+  fi
+}
+
+prepare() {
+  cd "$srcdir/vexterm"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$srcdir/vexterm"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$srcdir/vexterm"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --release
+}
+
+package() {
+  cd "$srcdir/vexterm"
+  install -Dm755 "target/release/vexterm" "$pkgdir/usr/bin/vexterm"
+
+  # terminfo entries (vexterm, vexterm-256color)
+  install -dm755 "$pkgdir/usr/share/terminfo"
+  tic -sx -o "$pkgdir/usr/share/terminfo" vexterm.info
+
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+
+  # Desktop entry and icon so application launchers detect vexterm.
+  install -Dm644 vexterm.desktop "$pkgdir/usr/share/applications/vexterm.desktop"
+  install -Dm644 icons/vexterm.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/vexterm.svg"
+}

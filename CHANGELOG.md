@@ -16,6 +16,8 @@ here.
 
 - `packaging/local/PKGBUILD` builds the Arch package from the local
   source tree.
+- `packaging/git/PKGBUILD` builds the `vexterm-git` VCS package from the
+  GitHub repository.
 - Fix: shrinking the window on the alternate screen left the cursor
   outside the grid (found by fuzzing).
 - Fix: C0 controls inside ESC and CSI sequences are now executed.
