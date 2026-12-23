@@ -237,6 +237,12 @@ impl Screen {
         self.scroll_top = 0;
         self.scroll_bottom = rows.saturating_sub(1);
         self.wrap_pending = false;
+        // The alternate screen is truncated, not reflowed, so a shrink can
+        // leave the cursor outside the new grid.
+        self.row = self.row.min(rows.saturating_sub(1));
+        self.col = self.col.min(cols.saturating_sub(1));
+        self.saved_row = self.saved_row.min(rows.saturating_sub(1));
+        self.saved_col = self.saved_col.min(cols.saturating_sub(1));
     }
 }
 

@@ -1,17 +1,22 @@
 # Maintainer: kafudz
+# Builds the package from THIS source tree (uncommitted changes included),
+# not from GitHub. Usage:
+#
+#   cd packaging/local && makepkg -si
+#
+# Kept in its own directory on purpose: makepkg uses ./src and ./pkg as
+# scratch space, and at the repository root ./src is the program's source.
+_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 pkgname=vexterm
-pkgver=0.3.5
+pkgver="$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$_root/Cargo.toml" | head -n1)"
 pkgrel=1
-# Pinned source commit (bump together with pkgver/pkgrel on release).
-_commit=ee2c6bfc361456f3ad318f4682e9f6a886734154
 pkgdesc='Small, memory-safe terminal emulator in Rust, ported from suckless st'
 arch=('x86_64' 'aarch64')
 url='https://github.com/kafudz/vexterm'
 license=('MIT')
 conflicts=('strust')
-replaces=('strust')
 depends=('gcc-libs' 'glibc' 'libxkbcommon' 'wayland' 'libx11' 'libxcb' 'ttf-dejavu')
-makedepends=('cargo' 'git' 'ncurses')
+makedepends=('cargo' 'ncurses')
 optdepends=('ttf-jetbrains-mono-nerd: default primary font (JetBrainsMono Nerd Font Mono)'
             'fontconfig: resolve font names given to -f'
             'noto-fonts-emoji: color emoji glyph coverage'
@@ -22,33 +27,37 @@ optdepends=('ttf-jetbrains-mono-nerd: default primary font (JetBrainsMono Nerd F
             'adobe-source-han-sans-tw-fonts: Traditional Chinese (Taiwan) fallback glyphs'
             'adobe-source-han-sans-hk-fonts: Traditional Chinese (Hong Kong) fallback glyphs'
             'wqy-microhei: compact Chinese outline fallback')
-source=("$pkgname::git+$url.git#commit=$_commit")
-# VCS sources cannot carry a sha256sums entry; integrity comes from the
-# pinned _commit above (bump it together with pkgver/pkgrel on release).
-sha256sums=('SKIP')
+source=()
 
 prepare() {
-  cd "$pkgname"
+  # Start from a fresh copy so deleted files never linger.
+  rm -rf "$srcdir/$pkgname"
+  mkdir -p "$srcdir/$pkgname"
+  tar -C "$_root" --exclude=./.git --exclude=./target --exclude=./dist \
+    --exclude=./packaging --exclude=./fuzz/target --exclude=./fuzz/corpus \
+    --exclude=./fuzz/artifacts -cf - . | tar -C "$srcdir/$pkgname" -xf -
+
+  cd "$srcdir/$pkgname"
   export RUSTUP_TOOLCHAIN=stable
-  cargo fetch --target "$(rustc -vV | sed -n 's/host: //p')"
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
-  cd "$pkgname"
+  cd "$srcdir/$pkgname"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo build --frozen --release
 }
 
 check() {
-  cd "$pkgname"
+  cd "$srcdir/$pkgname"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo test --frozen --release
 }
 
 package() {
-  cd "$pkgname"
+  cd "$srcdir/$pkgname"
   install -Dm755 "target/release/vexterm" "$pkgdir/usr/bin/vexterm"
 
   # terminfo entries (vexterm, vexterm-256color)

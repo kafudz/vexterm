@@ -12,6 +12,27 @@ import are collected under “Since the reviewed 0.1.1 baseline”
 instead of being attributed to a tagged release that does not exist
 here.
 
+## Unreleased
+
+- `packaging/local/PKGBUILD` builds the Arch package from the local
+  source tree.
+- Fix: shrinking the window on the alternate screen left the cursor
+  outside the grid (found by fuzzing).
+- Fix: C0 controls inside ESC and CSI sequences are now executed.
+- Fix: DECSC/DECRC (`ESC 7`/`ESC 8`) save and restore G0/G1 and the
+  active set.
+- Fix: DECCOLM (`CSI ?3 h/l`) resets margins, homes and clears. The
+  window width does not change.
+- Added `cargo-fuzz` targets and a scripted vttest conformance run
+  (`scripts/conformance.py`), both run in CI.
+- Split `parser.rs`, `render/cell.rs` and `render/colr.rs` into modules.
+- Release flow: the version tag is now placed on the PKGBUILD pin
+  commit, so the tagged PKGBUILD builds the released source instead of
+  the previously pinned commit. CI refuses to package a tag whose
+  `_commit` differs from the tagged tree (PKGBUILD aside).
+- `scripts/release.sh` runs fmt and clippy itself, skips the git hooks
+  for its own two commits, and pushes branch and tag atomically.
+
 ## 0.3.5 (tag `v0.3.5`)
 
 - Full UAX #9 bidirectional text rendering via `unicode-bidi` 0.3.18 and
@@ -54,7 +75,7 @@ here.
   separated-pill look.
 - Starship prompt fixes (see commit `6e83905`, after the `v0.3.4`
   tag): readline-marker escape handling and shade-glyph rendering
-  are captured above under Unreleased pending the next tag.
+  are listed under 0.3.5.
 
 ## 0.3.3 (tag `v0.3.3`)
 

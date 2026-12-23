@@ -27,7 +27,10 @@ mod cell;
 mod colr;
 mod draw;
 mod font;
+mod frame;
 mod glyphs;
+mod line;
+mod overlay;
 mod shaping;
 mod special;
 

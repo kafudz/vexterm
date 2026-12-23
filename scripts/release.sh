@@ -8,9 +8,10 @@
 # Patch releases only: the next version is the last vX.Y.Z tag with Z+1
 # (v0.3.0 -> v0.3.1 -> v0.3.2 -> ...). Updates Cargo.toml + Cargo.lock,
 # PKGBUILD (pkgver, pkgrel=1, _commit pin), promotes the CHANGELOG
-# `## Unreleased` section (hard error if missing/empty — write release
-# notes there first), runs the test suite, then commits, tags, pins,
-# and (unless --no-push) pushes branch + tag to --remote (default:
+# `## Unreleased` section (hard error if missing — write release
+# notes there first), runs fmt, clippy and the tests, then commits,
+# pins _commit to that release commit, tags the PIN commit (so the
+# tagged PKGBUILD builds the released source), and (unless --no-push) pushes branch + tag to --remote (default:
 # origin). Optional local conveniences, off unless requested:
 #   --pkgbuild-copy PATH   copy PKGBUILD there after pinning
 #   --install-bin PATH     install target/release/vexterm there
@@ -81,8 +82,10 @@ grep -q '^## Unreleased' CHANGELOG.md || {
 # --- tests BEFORE tagging/pushing (never tag untested code) ---
 if [ "$SKIP_TESTS" = 0 ]; then
   if [ "$DRY_RUN" = 1 ]; then
-    echo "+ cargo test --locked"
+    echo "+ cargo fmt --check && cargo clippy && cargo test --locked"
   else
+    cargo fmt --all -- --check
+    cargo clippy --locked --all-targets -- -D warnings
     cargo test --locked
   fi
 else
@@ -99,15 +102,14 @@ run sed -i -E "s/^pkgver=.*/pkgver=$NEW/; s/^pkgrel=.*/pkgrel=1/" PKGBUILD
 # --- CHANGELOG: promote Unreleased ---
 run sed -i "s/^## Unreleased/## $NEW (tag \`v$NEW\`)/" CHANGELOG.md
 
-# --- commit + tag ---
+# --- release commit ---
+# The post-commit hook is skipped here: this script does its own pin.
 MSG="Release $NEW"
 if [ "$DRY_RUN" = 1 ]; then
   echo "+ git commit -m \"$MSG\" (Cargo.toml Cargo.lock PKGBUILD CHANGELOG.md)"
-  echo "+ git tag -a $TAG -m \"vexterm $TAG\""
 else
   git add Cargo.toml Cargo.lock PKGBUILD CHANGELOG.md
-  git commit -q -m "$MSG"
-  git tag -a "$TAG" -m "vexterm $TAG"
+  VEXTERM_SKIP_HOOK=1 git commit -q -m "$MSG"
 fi
 
 # --- pin _commit to the release commit (separate commit, like before) ---
@@ -117,8 +119,14 @@ if [ "$DRY_RUN" = 1 ]; then
   echo "+ git commit -m \"PKGBUILD: pin _commit to $NEW release commit\""
 else
   git add PKGBUILD
-  git commit -q -m "PKGBUILD: pin _commit to $NEW release commit"
+  VEXTERM_SKIP_HOOK=1 git commit -q -m "PKGBUILD: pin _commit to $NEW release commit"
 fi
+
+# --- tag the pin commit ---
+# A commit cannot contain its own hash, so the release commit still
+# carries the previous pin. Only the pin commit's PKGBUILD points at
+# the released source, so that is what CI must check out.
+run git tag -a "$TAG" -m "vexterm $TAG"
 
 # --- optional local conveniences (explicit opt-in only) ---
 if [ -n "$PKGBUILD_COPY" ]; then
@@ -145,8 +153,8 @@ fi
 if [ "$DO_PUSH" = 0 ]; then
   echo "not pushing (--no-push); tag $TAG is local at $(git rev-parse HEAD)"
 elif [ "$DRY_RUN" = 1 ]; then
-  echo "+ git push $REMOTE $BRANCH $TAG"
+  echo "+ git push --atomic $REMOTE $BRANCH $TAG"
 else
-  git push "$REMOTE" "$BRANCH" "$TAG"
+  git push --atomic "$REMOTE" "$BRANCH" "$TAG"
 fi
 echo "released $TAG at $(git rev-parse HEAD)"

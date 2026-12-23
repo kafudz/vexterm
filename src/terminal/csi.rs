@@ -113,6 +113,12 @@ impl Terminal {
             47 | 1047 | 1049 if !self.modes.allow_alt_screen => {}
             1004 => self.modes.focus_reporting = enabled,
             1 => self.modes.app_cursor_keys = enabled,
+            // DECCOLM: the window keeps its width, but like a VT100 either
+            // setting resets the margins, homes the cursor and clears.
+            3 => {
+                self.set_scroll_region(0, self.rows() - 1);
+                self.erase_display(2);
+            }
             6 => {
                 self.modes.origin_mode = enabled;
                 let home_row = if enabled { self.screen().scroll_top } else { 0 };
