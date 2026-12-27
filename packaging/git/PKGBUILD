@@ -6,7 +6,7 @@
 #
 # Use packaging/local/PKGBUILD to package the local source tree instead.
 pkgname=vexterm-git
-pkgver=0.3.5.2.g90955eb
+pkgver=0.3.6
 pkgrel=1
 pkgdesc='Small, memory-safe terminal emulator in Rust, ported from suckless st'
 arch=('x86_64' 'aarch64')

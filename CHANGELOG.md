@@ -12,7 +12,7 @@ import are collected under “Since the reviewed 0.1.1 baseline”
 instead of being attributed to a tagged release that does not exist
 here.
 
-## Unreleased
+## 0.3.6 (tag `v0.3.6`)
 
 - `packaging/local/PKGBUILD` builds the Arch package from the local
   source tree, deriving `pkgver` from `Cargo.toml`.
