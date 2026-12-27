@@ -57,18 +57,21 @@ jobs:
       - run: cargo audit
 
 
-  # Smoke check: launch vttest inside vexterm under Xvfb and verify vexterm
-  # stays alive with vttest running. Blocking, but only a liveness check -
-  # vttest's visual tests need keypresses and a human, so this is not a
-  # conformance pass.
+  # Automated terminal compatibility matrix: scripted vttest screens compared
+  # with tmux, compiled-terminfo validation, and headless real-application
+  # checks (Vim, Neovim, tmux, Bash, Fish, Zsh). Also keep the Xvfb liveness
+  # smoke for the actual windowed binary.
   conformance:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: sudo apt-get update && sudo apt-get install -y vttest xvfb fonts-dejavu-core libxkbcommon0 libxkbcommon-x11-0 libx11-6 libxcb1 libwayland-client0
+      - run: sudo apt-get update && sudo apt-get install -y vttest tmux vim neovim fish zsh ncurses-bin xvfb fonts-dejavu-core libxkbcommon0 libxkbcommon-x11-0 libx11-6 libxcb1 libwayland-client0
       - run: cargo build --locked --release
+      - run: cargo build --locked --example screendump
+      - run: python3 scripts/conformance.py
+      - run: python3 scripts/compatibility.py --strict
       - run: |
           # Let xvfb-run allocate and wait for the X server socket;
           # starting vexterm immediately after backgrounding Xvfb races

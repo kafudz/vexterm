@@ -171,7 +171,7 @@ impl VtParser {
             State::Csi => self.csi(terminal, byte),
             State::Osc => self.osc(terminal, byte),
             State::OscEscape => {
-                if byte == b'\\' || byte == 0x07 {
+                if byte == b'\\' || byte == 0x07 || byte == 0x9c {
                     self.finish_osc(terminal, false);
                 } else if matches!(byte, 0x18 | 0x1a) {
                     // CAN/SUB abort the string even after a pending ESC.
@@ -187,25 +187,26 @@ impl VtParser {
                 }
             }
             State::IgnoredOsc => match byte {
-                0x07 => self.state = State::Ground,
-                0x18 | 0x1a => self.state = State::Ground,
+                0x07 | 0x18 | 0x1a | 0x9c => self.state = State::Ground,
                 0x1b => self.state = State::IgnoredOscEscape,
                 _ => {}
             },
             State::IgnoredOscEscape => {
-                self.state = if byte == b'\\' || byte == 0x07 || matches!(byte, 0x18 | 0x1a) {
-                    State::Ground
-                } else {
-                    State::IgnoredOsc
-                };
+                self.state =
+                    if byte == b'\\' || byte == 0x07 || byte == 0x9c || matches!(byte, 0x18 | 0x1a)
+                    {
+                        State::Ground
+                    } else {
+                        State::IgnoredOsc
+                    };
             }
             State::IgnoredString => match byte {
                 0x1b => self.state = State::IgnoredStringEscape,
-                0x18 | 0x1a => self.state = State::Ground,
+                0x18 | 0x1a | 0x9c => self.state = State::Ground,
                 _ => {}
             },
             State::IgnoredStringEscape => {
-                self.state = if byte == b'\\' || matches!(byte, 0x18 | 0x1a) {
+                self.state = if byte == b'\\' || byte == 0x9c || matches!(byte, 0x18 | 0x1a) {
                     State::Ground
                 } else {
                     State::IgnoredString
@@ -554,6 +555,7 @@ impl VtParser {
         match byte {
             0x07 => self.finish_osc(terminal, true),
             0x1b => self.state = State::OscEscape,
+            0x9c => self.finish_osc(terminal, false),
             0x18 | 0x1a => {
                 self.osc.clear();
                 self.state = State::Ground;

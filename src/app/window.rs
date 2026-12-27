@@ -422,11 +422,7 @@ impl ApplicationHandler<UiEvent> for VextermApp {
                     self.renderer.force_full_damage();
                 }
                 if self.terminal.focus_reporting() {
-                    self.write_child(if focused {
-                        b"\x1b[I".to_vec()
-                    } else {
-                        b"\x1b[O".to_vec()
-                    });
+                    self.write_child(focus_report(focused).to_vec());
                 }
                 if !focused {
                     self.ime_preedit = None;
@@ -606,6 +602,15 @@ fn panic_payload(payload: &(dyn std::any::Any + Send)) -> String {
         message.clone()
     } else {
         "unknown panic payload".to_owned()
+    }
+}
+
+/// Focus-in/focus-out report bytes for DECSET 1004.
+pub(super) fn focus_report(focused: bool) -> &'static [u8] {
+    if focused {
+        b"\x1b[I"
+    } else {
+        b"\x1b[O"
     }
 }
 

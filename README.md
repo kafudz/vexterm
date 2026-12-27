@@ -57,6 +57,23 @@ radial, and sweep gradients with pad/repeat/reflect over the stops' own
 interval; transforms, clips, layers, and all COLR composite modes —
 Porter-Duff, Plus, separable and non-separable HSL blends in sRGB).
 
+## Terminal compatibility and tests
+
+- `tests/vt_conformance.rs` covers CSI/OSC/DCS/DCS-sixel/APC/PM/SOS sequences,
+  DEC/ANSI modes, cursor save/restore, scrolling regions, SGR, charsets and
+  mouse/focus/paste modes.
+- `tests/terminfo.rs` validates `vexterm.info` against the parser/terminal and
+  application input encodings without requiring ncurses.
+- `scripts/conformance.py` drives real `vttest` menus 1, 2, 3 and 8 and
+  compares each 80x24 screen with tmux.
+- `scripts/compatibility.py` compiles `vexterm.info` with `tic`, validates the
+  compiled capabilities with `tput`/`infocmp`, and exercises Vim, Neovim, tmux,
+  Bash, Fish and Zsh in headless PTYs rendered through `examples/screendump`.
+
+See [docs/terminal-compatibility.md](docs/terminal-compatibility.md) for the
+reproducible commands, recorded results, supported sequences, and the explicit
+list of unsupported/ignored sequence families.
+
 ## Packaging
 
 - `packaging/local/PKGBUILD` builds `vexterm` from the current source tree

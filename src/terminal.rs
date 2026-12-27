@@ -101,6 +101,8 @@ pub struct Terminal {
     history: VecDeque<HistoryLine>,
     style: Style,
     saved_style: Style,
+    saved_auto_wrap: bool,
+    saved_origin_mode: bool,
     title: String,
     cursor_visible: bool,
     cursor_shape: CursorShape,
@@ -180,6 +182,8 @@ impl Terminal {
             history: VecDeque::with_capacity(config::MAX_SCROLLBACK.min(1024)),
             style: Style::default(),
             saved_style: Style::default(),
+            saved_auto_wrap: true,
+            saved_origin_mode: false,
             title: config::APP_NAME.to_owned(),
             cursor_visible: true,
             cursor_shape: CursorShape::Block,
@@ -819,16 +823,22 @@ impl Terminal {
 
     pub fn insert_lines(&mut self, count: usize) {
         let (_, row) = self.cursor();
-        let bottom = self.screen().scroll_bottom;
-        if row <= bottom {
+        let (top, bottom) = {
+            let screen = self.screen();
+            (screen.scroll_top, screen.scroll_bottom)
+        };
+        if row >= top && row <= bottom {
             self.scroll_down(row, bottom, count);
         }
     }
 
     pub fn delete_lines(&mut self, count: usize) {
         let (_, row) = self.cursor();
-        let bottom = self.screen().scroll_bottom;
-        if row <= bottom {
+        let (top, bottom) = {
+            let screen = self.screen();
+            (screen.scroll_top, screen.scroll_bottom)
+        };
+        if row >= top && row <= bottom {
             self.scroll_up(row, bottom, count);
         }
     }
@@ -841,6 +851,8 @@ impl Terminal {
             screen.saved_row = screen.row;
         }
         self.saved_style = style;
+        self.saved_auto_wrap = self.modes.auto_wrap;
+        self.saved_origin_mode = self.modes.origin_mode;
     }
 
     pub fn restore_cursor(&mut self) {
@@ -865,6 +877,8 @@ impl Terminal {
             screen.wrap_pending = false;
         }
         self.style = style;
+        self.modes.auto_wrap = self.saved_auto_wrap;
+        self.modes.origin_mode = self.saved_origin_mode;
     }
 
     pub fn set_alternate_screen(&mut self, enabled: bool) {
@@ -888,6 +902,8 @@ impl Terminal {
         self.history.clear();
         self.style = Style::default();
         self.saved_style = Style::default();
+        self.saved_auto_wrap = true;
+        self.saved_origin_mode = false;
         self.cursor_visible = true;
         self.cursor_shape = CursorShape::Block;
         self.cursor_blinking = true;

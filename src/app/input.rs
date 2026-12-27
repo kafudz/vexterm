@@ -267,10 +267,7 @@ impl VextermApp {
     }
 
     pub(super) fn mouse_modifiers(&self, button: u8) -> u8 {
-        button
-            | (if self.modifiers.shift_key() { 4 } else { 0 })
-            | (if self.modifiers.alt_key() { 8 } else { 0 })
-            | (if self.modifiers.control_key() { 16 } else { 0 })
+        button | mouse_modifier_bits(self.modifiers)
     }
 
     pub(super) fn send_mouse_report(&mut self, code: u8, release: bool, motion: bool) {
@@ -437,6 +434,13 @@ pub(super) fn selection_for_gesture(
             (anchor.0.max(point.0), anchor.1.max(point.1)),
         ),
     }
+}
+
+/// xterm mouse modifier bits (shift=4, meta/alt=8, control=16).
+pub(super) fn mouse_modifier_bits(modifiers: ModifiersState) -> u8 {
+    (if modifiers.shift_key() { 4 } else { 0 })
+        | (if modifiers.alt_key() { 8 } else { 0 })
+        | (if modifiers.control_key() { 16 } else { 0 })
 }
 
 pub(super) fn mouse_button_code(button: MouseButton) -> Option<u8> {
@@ -684,9 +688,10 @@ pub(super) fn named_key_bytes(
         NamedKey::ArrowRight => cursor('C'),
         NamedKey::ArrowLeft => cursor('D'),
         NamedKey::Home if modified => cursor('H'),
-        NamedKey::Home if app_cursor => b"\x1b[1~".to_vec(),
+        NamedKey::Home if app_cursor => b"\x1bOH".to_vec(),
         NamedKey::Home => b"\x1b[H".to_vec(),
         NamedKey::End if modified => cursor('F'),
+        NamedKey::End if app_cursor => b"\x1bOF".to_vec(),
         NamedKey::End => b"\x1b[4~".to_vec(),
         NamedKey::Insert => tilde(2),
         NamedKey::Delete => tilde(3),
@@ -726,15 +731,31 @@ pub(super) fn key_bytes(
     modifiers: ModifiersState,
     app_cursor: bool,
 ) -> Option<Vec<u8>> {
+    key_bytes_for(
+        &event.logical_key,
+        event.text.as_deref(),
+        modifiers,
+        app_cursor,
+    )
+}
+
+/// Pure form of [`key_bytes`], split out so the full keyboard/modifier
+/// reporting matrix can be unit-tested without constructing winit events.
+pub(super) fn key_bytes_for(
+    logical_key: &Key,
+    text: Option<&str>,
+    modifiers: ModifiersState,
+    app_cursor: bool,
+) -> Option<Vec<u8>> {
     let control = modifiers.control_key();
     let alt = modifiers.alt_key();
     let shift = modifiers.shift_key();
-    if let Key::Named(named) = &event.logical_key {
+    if let Key::Named(named) = logical_key {
         if let Some(bytes) = named_key_bytes(*named, modifiers, app_cursor) {
             return Some(bytes);
         }
     }
-    let mut bytes = match &event.logical_key {
+    let mut bytes = match logical_key {
         Key::Named(NamedKey::Enter) => b"\r".to_vec(),
         // Ctrl+Backspace is conventionally ^H so shells can bind it to
         // backward-kill-word; plain Backspace stays DEL (0x7f).
@@ -763,10 +784,8 @@ pub(super) fn key_bytes(
             }
             out
         }
-        _ if !control => event
-            .text
-            .as_ref()
-            .map(|text| text.to_string().into_bytes())
+        _ if !control => text
+            .map(|text| text.as_bytes().to_vec())
             .unwrap_or_default(),
         _ => Vec::new(),
     };
@@ -775,7 +794,7 @@ pub(super) fn key_bytes(
     }
     // Delete already carries Alt in its modifier parameter; do not also
     // prefix ESC, which would send a spurious extra escape.
-    if alt && !matches!(event.logical_key, Key::Named(NamedKey::Delete)) {
+    if alt && !matches!(logical_key, Key::Named(NamedKey::Delete)) {
         bytes.insert(0, 0x1b);
     }
     Some(bytes)

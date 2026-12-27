@@ -13,8 +13,9 @@ fn named_keys_use_st_xterm_encodings_with_modifiers() {
     assert_eq!(key(NamedKey::ArrowUp, none, true), b"\x1bOA");
     assert_eq!(key(NamedKey::ArrowRight, ctrl, true), b"\x1b[1;5C");
     assert_eq!(key(NamedKey::Home, none, false), b"\x1b[H");
-    assert_eq!(key(NamedKey::Home, none, true), b"\x1b[1~");
+    assert_eq!(key(NamedKey::Home, none, true), b"\x1bOH");
     assert_eq!(key(NamedKey::End, none, false), b"\x1b[4~");
+    assert_eq!(key(NamedKey::End, none, true), b"\x1bOF");
     assert_eq!(key(NamedKey::Delete, shift_alt, false), b"\x1b[3;4~");
     assert_eq!(key(NamedKey::F1, none, false), b"\x1bOP");
     assert_eq!(key(NamedKey::F1, ctrl, false), b"\x1b[1;5P");
@@ -463,4 +464,377 @@ fn printer_file_open_rejects_fifos_without_blocking() {
     );
     assert_ne!(error.kind(), std::io::ErrorKind::NotFound);
     let _ = std::fs::remove_file(&path);
+}
+
+/// Unescapes the byte-string subset used by `vexterm.info` capabilities.
+fn unescape_terminfo(value: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '^' => {
+                let next = chars.next().expect("caret escape");
+                out.push(if next == '?' {
+                    0x7f
+                } else {
+                    (next as u8) & 0x1f
+                });
+            }
+            '\\' => match chars.next().expect("backslash escape") {
+                'E' => out.push(0x1b),
+                'n' => out.push(b'\n'),
+                'r' => out.push(b'\r'),
+                't' => out.push(b'\t'),
+                'b' => out.push(0x08),
+                'f' => out.push(0x0c),
+                's' => out.push(b' '),
+                '0' => out.push(0),
+                other => out.push(other as u8),
+            },
+            other => out.extend_from_slice(other.to_string().as_bytes()),
+        }
+    }
+    out
+}
+
+fn terminfo_capability(source: &str, name: &str) -> Vec<u8> {
+    let needle = format!("{name}=");
+    for entry in source.split(',') {
+        let entry = entry.trim();
+        // Capabilities may start a line after leading whitespace.
+        for line_entry in entry.lines() {
+            let line_entry = line_entry.trim();
+            if let Some(value) = line_entry.strip_prefix(&needle) {
+                return unescape_terminfo(value.replace("\\\n", "").trim_end());
+            }
+        }
+    }
+    panic!("missing {name} in vexterm.info");
+}
+
+#[test]
+fn keyboard_modifier_matrix_encodes_cursor_and_function_keys() {
+    use ModifiersState as M;
+    let cases = [
+        (M::empty(), 1u8, false),
+        (M::SHIFT, 2, true),
+        (M::ALT, 3, true),
+        (M::CONTROL, 5, true),
+        (M::SHIFT | M::ALT, 4, true),
+        (M::SHIFT | M::CONTROL, 6, true),
+        (M::ALT | M::CONTROL, 7, true),
+        (M::SHIFT | M::ALT | M::CONTROL, 8, true),
+    ];
+    for (mods, param, modified) in cases {
+        for (key, letter) in [
+            (NamedKey::ArrowUp, 'A'),
+            (NamedKey::ArrowDown, 'B'),
+            (NamedKey::ArrowRight, 'C'),
+            (NamedKey::ArrowLeft, 'D'),
+            (NamedKey::Home, 'H'),
+            (NamedKey::End, 'F'),
+        ] {
+            for app in [false, true] {
+                let got = named_key_bytes(key, mods, app).unwrap();
+                let want = if modified {
+                    format!("\x1b[1;{param}{letter}").into_bytes()
+                } else if app {
+                    format!("\x1bO{letter}").into_bytes()
+                } else if key == NamedKey::End {
+                    b"\x1b[4~".to_vec()
+                } else {
+                    format!("\x1b[{letter}").into_bytes()
+                };
+                assert_eq!(got, want, "{key:?} {mods:?} app={app}");
+            }
+        }
+        for (key, number) in [(NamedKey::Insert, 2u8), (NamedKey::Delete, 3)] {
+            let got = named_key_bytes(key, mods, true).unwrap();
+            let want = if modified {
+                format!("\x1b[{number};{param}~").into_bytes()
+            } else {
+                format!("\x1b[{number}~").into_bytes()
+            };
+            assert_eq!(got, want, "{key:?} {mods:?}");
+        }
+        for (key, unit) in [
+            (NamedKey::F1, 'P'),
+            (NamedKey::F2, 'Q'),
+            (NamedKey::F3, 'R'),
+            (NamedKey::F4, 'S'),
+        ] {
+            let got = named_key_bytes(key, mods, true).unwrap();
+            let want = if modified {
+                format!("\x1b[1;{param}{unit}").into_bytes()
+            } else {
+                format!("\x1bO{unit}").into_bytes()
+            };
+            assert_eq!(got, want, "{key:?} {mods:?}");
+        }
+        for (key, number) in [
+            (NamedKey::PageUp, 5u8),
+            (NamedKey::PageDown, 6),
+            (NamedKey::F5, 15),
+            (NamedKey::F6, 17),
+            (NamedKey::F7, 18),
+            (NamedKey::F8, 19),
+            (NamedKey::F9, 20),
+            (NamedKey::F10, 21),
+            (NamedKey::F11, 23),
+            (NamedKey::F12, 24),
+        ] {
+            let got = named_key_bytes(key, mods, true).unwrap();
+            let want = if modified {
+                format!("\x1b[{number};{param}~").into_bytes()
+            } else {
+                format!("\x1b[{number}~").into_bytes()
+            };
+            assert_eq!(got, want, "{key:?} {mods:?}");
+        }
+    }
+    for key in [
+        NamedKey::F13,
+        NamedKey::F14,
+        NamedKey::F15,
+        NamedKey::F16,
+        NamedKey::F17,
+        NamedKey::F18,
+        NamedKey::F19,
+        NamedKey::F20,
+        NamedKey::F21,
+        NamedKey::F22,
+        NamedKey::F23,
+        NamedKey::F24,
+    ] {
+        assert!(named_key_bytes(key, ModifiersState::empty(), false).is_some());
+    }
+}
+
+#[test]
+fn key_bytes_for_covers_text_control_alt_and_editing_keys() {
+    use ModifiersState as M;
+    let none = M::empty();
+    let key = |logical: &Key, text: Option<&str>, mods: M, app: bool| {
+        key_bytes_for(logical, text, mods, app)
+    };
+    assert_eq!(
+        key(&Key::Character("a".into()), Some("a"), none, false).unwrap(),
+        b"a"
+    );
+    assert_eq!(
+        key(&Key::Character("A".into()), Some("A"), M::SHIFT, false).unwrap(),
+        b"A"
+    );
+    assert_eq!(
+        key(&Key::Character("界".into()), Some("界"), none, false).unwrap(),
+        "界".as_bytes()
+    );
+    assert_eq!(
+        key(&Key::Character("a".into()), None, M::CONTROL, false).unwrap(),
+        vec![0x01]
+    );
+    assert_eq!(
+        key(
+            &Key::Character("A".into()),
+            None,
+            M::CONTROL | M::SHIFT,
+            false
+        )
+        .unwrap(),
+        vec![0x01]
+    );
+    assert_eq!(
+        key(&Key::Character("@".into()), None, M::CONTROL, false).unwrap(),
+        vec![0x00]
+    );
+    assert_eq!(
+        key(&Key::Character(" ".into()), None, M::CONTROL, false).unwrap(),
+        vec![0x00]
+    );
+    assert_eq!(
+        key(&Key::Character("[".into()), None, M::CONTROL, false).unwrap(),
+        vec![0x1b]
+    );
+    assert_eq!(
+        key(&Key::Character("\\".into()), None, M::CONTROL, false).unwrap(),
+        vec![0x1c]
+    );
+    assert_eq!(
+        key(&Key::Character("]".into()), None, M::CONTROL, false).unwrap(),
+        vec![0x1d]
+    );
+    assert_eq!(
+        key(&Key::Character("^".into()), None, M::CONTROL, false).unwrap(),
+        vec![0x1e]
+    );
+    assert_eq!(
+        key(&Key::Character("_".into()), None, M::CONTROL, false).unwrap(),
+        vec![0x1f]
+    );
+    assert_eq!(
+        key(&Key::Character("?".into()), None, M::CONTROL, false).unwrap(),
+        vec![0x7f]
+    );
+    assert_eq!(
+        key(&Key::Character("1".into()), None, M::CONTROL, false),
+        None
+    );
+    // Alt is an ESC prefix for ordinary text (and editing keys).
+    assert_eq!(
+        key(&Key::Character("a".into()), Some("a"), M::ALT, false).unwrap(),
+        b"\x1ba"
+    );
+    assert_eq!(
+        key(
+            &Key::Character("a".into()),
+            Some("a"),
+            M::ALT | M::CONTROL,
+            false
+        )
+        .unwrap(),
+        b"\x1b\x01"
+    );
+    assert_eq!(
+        key(&Key::Character("a".into()), Some("a"), M::SUPER, false).unwrap(),
+        b"a"
+    );
+    assert_eq!(
+        key(
+            &Key::Character("a".into()),
+            None,
+            M::CONTROL | M::ALT,
+            false
+        )
+        .unwrap(),
+        b"\x1b\x01"
+    );
+    // Editing keys.
+    assert_eq!(
+        key(&Key::Named(NamedKey::Enter), Some("\r"), none, false).unwrap(),
+        b"\r"
+    );
+    assert_eq!(
+        key(&Key::Named(NamedKey::Enter), Some("\r"), M::ALT, false).unwrap(),
+        b"\x1b\r"
+    );
+    assert_eq!(
+        key(&Key::Named(NamedKey::Backspace), None, none, false).unwrap(),
+        vec![0x7f]
+    );
+    assert_eq!(
+        key(&Key::Named(NamedKey::Backspace), None, M::CONTROL, false).unwrap(),
+        vec![0x08]
+    );
+    assert_eq!(
+        key(&Key::Named(NamedKey::Backspace), None, M::ALT, false).unwrap(),
+        vec![0x1b, 0x7f]
+    );
+    assert_eq!(
+        key(&Key::Named(NamedKey::Tab), None, none, false).unwrap(),
+        b"\t"
+    );
+    assert_eq!(
+        key(&Key::Named(NamedKey::Tab), None, M::SHIFT, false).unwrap(),
+        b"\x1b[Z"
+    );
+    assert_eq!(
+        key(&Key::Named(NamedKey::Escape), None, none, false).unwrap(),
+        vec![0x1b]
+    );
+    // Delete carries Alt in its CSI parameter; it must not gain a second ESC.
+    assert_eq!(
+        key(&Key::Named(NamedKey::Delete), None, M::ALT, false).unwrap(),
+        b"\x1b[3;3~"
+    );
+    assert_eq!(
+        key(
+            &Key::Named(NamedKey::Delete),
+            None,
+            M::ALT | M::SHIFT,
+            false
+        )
+        .unwrap(),
+        b"\x1b[3;4~"
+    );
+}
+
+#[test]
+fn mouse_modifier_bits_and_focus_reports_match_xterm_protocols() {
+    use ModifiersState as M;
+    assert_eq!(mouse_modifier_bits(M::empty()), 0);
+    assert_eq!(mouse_modifier_bits(M::SHIFT), 4);
+    assert_eq!(mouse_modifier_bits(M::ALT), 8);
+    assert_eq!(mouse_modifier_bits(M::CONTROL), 16);
+    assert_eq!(mouse_modifier_bits(M::SHIFT | M::ALT | M::CONTROL), 28);
+    assert_eq!(mouse_modifier_bits(M::SUPER), 0);
+    assert_eq!(focus_report(true), b"\x1b[I");
+    assert_eq!(focus_report(false), b"\x1b[O");
+}
+
+#[test]
+fn terminfo_input_capabilities_match_app_key_encoding() {
+    let info = include_str!("../../vexterm.info");
+    let app = |named| named_key_bytes(named, ModifiersState::empty(), true).unwrap();
+    // smkx enables DECCKM, so terminfo key capabilities describe application
+    // cursor mode.
+    for (cap, named) in [
+        ("kcub1", NamedKey::ArrowLeft),
+        ("kcud1", NamedKey::ArrowDown),
+        ("kcuf1", NamedKey::ArrowRight),
+        ("kcuu1", NamedKey::ArrowUp),
+        ("khome", NamedKey::Home),
+        ("kend", NamedKey::End),
+        ("kdch1", NamedKey::Delete),
+        ("kich1", NamedKey::Insert),
+        ("knp", NamedKey::PageDown),
+        ("kpp", NamedKey::PageUp),
+        ("kf1", NamedKey::F1),
+        ("kf2", NamedKey::F2),
+        ("kf3", NamedKey::F3),
+        ("kf4", NamedKey::F4),
+        ("kf5", NamedKey::F5),
+        ("kf6", NamedKey::F6),
+        ("kf7", NamedKey::F7),
+        ("kf8", NamedKey::F8),
+        ("kf9", NamedKey::F9),
+        ("kf10", NamedKey::F10),
+        ("kf11", NamedKey::F11),
+        ("kf12", NamedKey::F12),
+        ("kf13", NamedKey::F13),
+        ("kf14", NamedKey::F14),
+        ("kf15", NamedKey::F15),
+        ("kf16", NamedKey::F16),
+        ("kf17", NamedKey::F17),
+        ("kf18", NamedKey::F18),
+        ("kf19", NamedKey::F19),
+        ("kf20", NamedKey::F20),
+        ("kf21", NamedKey::F21),
+        ("kf22", NamedKey::F22),
+        ("kf23", NamedKey::F23),
+        ("kf24", NamedKey::F24),
+    ] {
+        assert_eq!(terminfo_capability(info, cap), app(named), "{cap}");
+    }
+    assert_eq!(terminfo_capability(info, "kbs"), vec![0x7f]);
+    assert_eq!(
+        key_bytes_for(
+            &Key::Named(NamedKey::Backspace),
+            None,
+            ModifiersState::empty(),
+            false
+        )
+        .unwrap(),
+        vec![0x7f]
+    );
+    assert_eq!(terminfo_capability(info, "kcbt"), b"\x1b[Z");
+    assert_eq!(
+        key_bytes_for(
+            &Key::Named(NamedKey::Tab),
+            None,
+            ModifiersState::SHIFT,
+            false
+        )
+        .unwrap(),
+        b"\x1b[Z"
+    );
 }

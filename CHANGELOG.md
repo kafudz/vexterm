@@ -12,6 +12,32 @@ import are collected under “Since the reviewed 0.1.1 baseline”
 instead of being attributed to a tagged release that does not exist
 here.
 
+## Unreleased
+
+- Added automated VT conformance matrices (`tests/vt_conformance.rs`) covering
+  CSI cursor/erase/edit/tab/repeat operations, OSC titles/colors/OSC 52,
+  DECRQSS and sixel DCS, APC/PM/SOS cancellation, ANSI/DEC modes and
+  transitions, DECSC/DECRC and scroll margins, SGR, cursor save/restore and
+  mouse/focus/bracketed-paste modes.
+- Expanded `scripts/conformance.py` from the original cursor/screen menus to
+  scripted vttest differential coverage of menus 1, 2, 3 and 8 (36 screens)
+  against tmux, with explicit exclusions for unsupported double-size lines,
+  VT52 mode and interactive key/report tests.
+- Added `tests/terminfo.rs` plus `scripts/compatibility.py` to validate
+  `vexterm.info` (including `tic`/`tput`/`infocmp` and compiled capabilities)
+  and run Vim, Neovim, tmux, Bash, Fish and Zsh through a real PTY and
+  `examples/screendump` with terminal query replies.
+- Fixed C1 ST (`0x9c`) terminating OSC and ignored string types; DECSC/DECRC now
+  preserves auto-wrap and origin mode; IL/DL (`CSI L`/`CSI M`) are no-ops
+  outside the active scroll region; application-mode Home/End now send
+  `SS3 O H`/`SS3 O F` matching terminfo `khome`/`kend`.
+- Extended `vexterm.info` with `setrgbf`, `setrgbb`, `dim`, `ech`, `rep`,
+  `ritm`/`sitm`, `smir`/`rmir`, `cbt`/`kcbt` and `kf5`–`kf24`; output movement
+  capabilities remain CSI while application-mode key capabilities match DECCKM.
+- Documented supported and deliberately unsupported/ignored sequences, the
+  reproducible compatibility commands and the recorded test report in
+  `docs/terminal-compatibility.md` and the README.
+
 ## 0.3.7 (tag `v0.3.7`)
 
 - Fix: `scripts/release.sh --install-bin` now resolves the built binary
