@@ -12,7 +12,7 @@ import are collected under “Since the reviewed 0.1.1 baseline”
 instead of being attributed to a tagged release that does not exist
 here.
 
-## Unreleased
+## 0.3.7 (tag `v0.3.7`)
 
 - Fix: `scripts/release.sh --install-bin` now resolves the built binary
   through `CARGO_TARGET_DIR` (defaulting to `target`) and verifies its
