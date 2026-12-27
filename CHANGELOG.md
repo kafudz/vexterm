@@ -12,6 +12,14 @@ import are collected under “Since the reviewed 0.1.1 baseline”
 instead of being attributed to a tagged release that does not exist
 here.
 
+## Unreleased
+
+- Fix: `scripts/release.sh --install-bin` now resolves the built binary
+  through `CARGO_TARGET_DIR` (defaulting to `target`) and verifies its
+  reported version before atomically replacing the destination, so it
+  cannot install a stale binary from an old repo-local `target/`.
+  Regression test: `release_install_bin_honors_external_cargo_target_dir`.
+
 ## 0.3.6 (tag `v0.3.6`)
 
 - `packaging/local/PKGBUILD` builds the Arch package from the local

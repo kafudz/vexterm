@@ -127,11 +127,22 @@ if [ -n "$PKGBUILD_COPY" ]; then
 fi
 if [ -n "$INSTALL_BIN" ]; then
   if [ "$DRY_RUN" = 1 ]; then
-    echo "+ cargo build --locked --release && install target/release/vexterm -> $INSTALL_BIN (atomic)"
+    echo "+ cargo build --locked --release && install ${CARGO_TARGET_DIR:-target}/release/vexterm -> $INSTALL_BIN (atomic)"
   else
     cargo build --locked --release -q
-    tmp="$INSTALL_BIN.tmp-new"
-    cp target/release/vexterm "$tmp" && chmod +x "$tmp" && mv "$tmp" "$INSTALL_BIN"
+    target_dir="${CARGO_TARGET_DIR:-target}"
+    built="$target_dir/release/vexterm"
+    built_version="$("$built" --version 2>/dev/null || true)"
+    if [ "$built_version" != "vexterm $NEW" ]; then
+      echo "error: $built reports '$built_version', expected 'vexterm $NEW' (stale target dir?)" >&2
+      exit 1
+    fi
+    mkdir -p "$(dirname "$INSTALL_BIN")"
+    tmp="${INSTALL_BIN}.tmp.$$"
+    if ! { cp "$built" "$tmp" && chmod +x "$tmp" && mv -f "$tmp" "$INSTALL_BIN"; }; then
+      rm -f "$tmp"
+      exit 1
+    fi
     echo "installed $INSTALL_BIN: $("$INSTALL_BIN" --version)"
   fi
 fi
