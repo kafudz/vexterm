@@ -495,3 +495,77 @@ fn unterminated_readline_open_marker_does_not_hide_following_text() {
     // marker must not suppress the text that follows.
     assert_eq!(row_text(&term, 0), "red then plain \\] text");
 }
+
+#[test]
+fn sixel_escape_pairs_never_exceed_the_payload_cap() {
+    let mut term = Terminal::new(8, 2);
+    let mut parser = VtParser::new();
+    parser.advance(&mut term, b"\x1bPq");
+    let payload = vec![b'~'; crate::config::MAX_SIXEL_PAYLOAD_BYTES - 1];
+    parser.advance(&mut term, &payload);
+    assert_eq!(
+        parser.sixel.len(),
+        crate::config::MAX_SIXEL_PAYLOAD_BYTES - 1
+    );
+    assert!(!parser.sixel_overflow);
+    // ESC followed by a non-'\\' byte re-emits two payload bytes. At one
+    // byte below the cap that pair must mark overflow instead of growing
+    // the buffer past MAX_SIXEL_PAYLOAD_BYTES.
+    parser.advance(&mut term, b"\x1bX");
+    assert!(parser.sixel.len() <= crate::config::MAX_SIXEL_PAYLOAD_BYTES);
+    assert!(parser.sixel_overflow);
+    parser.advance(&mut term, b"\x1b\\");
+    assert!(parser.sixel.is_empty());
+    assert!(!parser.sixel_overflow);
+}
+
+#[test]
+fn can_and_sub_abort_sixel_even_after_a_pending_escape() {
+    let mut term = Terminal::new(8, 2);
+    let mut parser = VtParser::new();
+    parser.advance(&mut term, b"\x1bPq~~\x1b\x18after");
+    assert!(parser.sixel.is_empty());
+    assert!(!parser.sixel_overflow);
+    assert_eq!(row_text(&term, 0), "after");
+    term.carriage_return();
+    parser.advance(&mut term, b"\x1bPq~~\x1b\x1aafter2");
+    assert!(parser.sixel.is_empty());
+    assert_eq!(row_text(&term, 0), "after2");
+}
+
+#[test]
+fn can_and_sub_abort_osc_and_ignored_strings() {
+    for abort in [0x18_u8, 0x1a] {
+        // A pending ESC inside an OSC must be aborted too, not folded into
+        // the payload or left waiting for a later terminator.
+        let mut term = Terminal::new(32, 2);
+        let initial_title = term.title().to_owned();
+        let mut parser = VtParser::new();
+        parser.advance(&mut term, b"\x1b]2;bad\x1b");
+        parser.advance(&mut term, &[abort]);
+        parser.advance(&mut term, b"ok");
+        assert_eq!(term.title(), initial_title);
+        assert_eq!(row_text(&term, 0), "ok");
+
+        // An overflowed OSC lives in IgnoredOsc; CAN/SUB return to Ground.
+        let mut term = Terminal::new(32, 2);
+        let mut parser = VtParser::new();
+        let mut flood = b"\x1b]".to_vec();
+        flood.extend(std::iter::repeat_n(b'x', crate::config::MAX_OSC_BYTES + 4));
+        parser.advance(&mut term, &flood);
+        parser.advance(&mut term, &[abort]);
+        parser.advance(&mut term, b"after");
+        assert_eq!(row_text(&term, 0), "after");
+
+        // ESC _ starts an ignored string; abort both the plain and the
+        // pending-ESC state without rendering its payload.
+        for prefix in [&b"\x1b_hidden"[..], &b"\x1b_hidden\x1b"[..]] {
+            let mut term = Terminal::new(32, 2);
+            let mut parser = VtParser::new();
+            parser.advance(&mut term, prefix);
+            parser.advance(&mut term, &[abort]);
+            parser.advance(&mut term, b"visible");
+            assert_eq!(row_text(&term, 0), "visible");
+        }
+    }
+}

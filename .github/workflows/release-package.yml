@@ -4,8 +4,8 @@ name: Release package
 # aarch64 inside official Arch containers, then attach the .pkg.tar.zst
 # files (plus the PKGBUILD) to the GitHub Release for the tag.
 #
-# The release version comes from the tag itself, so the PKGBUILD's
-# pkgver must match it (scripts/release.sh keeps them in sync).
+# The release version comes from the tag itself; packaging/local/PKGBUILD
+# derives pkgver from Cargo.toml, which scripts/release.sh keeps in sync.
 # Signing (repo-add / sig files) is intentionally out of scope: these
 # are release assets, installable with `pacman -U <file>`.
 
@@ -79,9 +79,9 @@ jobs:
         run: |
           set -euo pipefail
           tag="${RELTAG#v}"
-          pkgver="$(bash -c 'source PKGBUILD; echo "$pkgver"')"
+          pkgver="$(cd packaging/local && bash -c 'source PKGBUILD; echo "$pkgver"')"
           if [ "$tag" != "$pkgver" ]; then
-            echo "tag $RELTAG != PKGBUILD pkgver $pkgver — refusing to build a mismatched package" >&2
+            echo "tag $RELTAG != packaging/local/PKGBUILD pkgver $pkgver — refusing to build a mismatched package" >&2
             exit 1
           fi
 
@@ -103,16 +103,16 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/pkgdest"
           chmod 777 "$GITHUB_WORKSPACE/pkgdest"
           sudo -u builder env HOME=/home/builder PATH="$PATH" PKGDEST="$GITHUB_WORKSPACE/pkgdest" bash -euo pipefail -c '
-            cd "$0"
+            cd "$0/packaging/local"
             export RUSTUP_HOME=/home/builder/.rustup CARGO_HOME=/home/builder/.cargo PATH="/home/builder/.cargo/bin:$PATH"
             echo "PKGDEST=$PKGDEST startdir=$(pwd)"
-            makepkg --noconfirm
+            makepkg --noconfirm --clean
             echo "--- pkgdest contents ---"; ls -la "$PKGDEST" || true
-            echo "--- workspace packages ---"; find "$0" -name "*.pkg.tar.zst" 2>/dev/null | head -20
+            echo "--- workspace packages ---"; find "$0" -name "*.pkg.tar.*" 2>/dev/null | head -20
           ' "$GITHUB_WORKSPACE"
           mkdir -p dist
           cp -v "$GITHUB_WORKSPACE"/pkgdest/*.pkg.tar.* dist/
-          cp -v PKGBUILD dist/PKGBUILD
+          cp -v packaging/local/PKGBUILD dist/PKGBUILD
           ls -la dist/
 
       - name: Upload workflow artifacts

@@ -200,29 +200,16 @@ impl VextermApp {
         if output.is_empty() {
             return;
         }
-        let path =
-            config::env_first_os(&["VEXTERM_PRINTER_FILE"]).unwrap_or_else(
-                || match std::env::var_os("XDG_RUNTIME_DIR") {
-                    Some(dir) if !dir.is_empty() => std::path::PathBuf::from(dir)
-                        .join("vexterm-printer.log")
-                        .into_os_string(),
-                    _ => std::ffi::OsString::from("/tmp/vexterm-printer.log"),
-                },
-            );
+        let path = config::env_first_os(&["VEXTERM_PRINTER_FILE"])
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| match std::env::var_os("XDG_RUNTIME_DIR") {
+                Some(dir) if !dir.is_empty() => {
+                    std::path::PathBuf::from(dir).join("vexterm-printer.log")
+                }
+                _ => std::path::PathBuf::from("/tmp/vexterm-printer.log"),
+            });
         use std::io::Write;
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).append(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-            // O_NOFOLLOW: refuse to follow a symlink at the path. The flag
-            // value differs per architecture, so take it from libc instead
-            // of a hardcoded constant.
-            #[cfg(target_os = "linux")]
-            options.custom_flags(libc::O_NOFOLLOW);
-        }
-        match options.open(&path) {
+        match open_printer_file(&path) {
             Ok(mut file) => {
                 if let Err(error) = file.write_all(output.as_bytes()) {
                     eprintln!("vexterm: printer write failed: {error}");
@@ -265,6 +252,58 @@ impl VextermApp {
         self.write_child(bytes);
         self.request_redraw();
     }
+}
+
+/// Opens the printer spool file without following symlinks, creates it
+/// privately (0600), and refuses pre-existing files that are not regular
+/// files owned by the current user. A pre-existing file owned by the
+/// current user is tightened to 0600 before writing. In a shared directory
+/// like `/tmp`, an attacker could otherwise pre-create a readable file (or
+/// FIFO/hardlink) and receive screen text written by the terminal via DEC
+/// printer output.
+pub(super) fn open_printer_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+        // O_NOFOLLOW refuses a symlink at the path; O_NONBLOCK keeps a
+        // pre-planted FIFO in a shared directory from blocking the UI thread
+        // during open (the metadata check below then rejects it). The flag
+        // values differ per architecture, so take them from libc instead of
+        // hardcoding constants. Both are no-ops for a regular file.
+        #[cfg(target_os = "linux")]
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "printer path is not a regular file",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // An attacker can pre-create a private-looking file in /tmp owned by
+        // themselves; only append when the inode belongs to our effective
+        // user.
+        if metadata.uid() != rustix::process::geteuid().as_raw() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "printer file is owned by another user",
+            ));
+        }
+        // `mode(0600)` only applies when creating a file; tighten an
+        // existing own file (e.g. one left by an older version) via fchmod on
+        // the open descriptor so there is no path race.
+        if metadata.permissions().mode() & 0o077 != 0 {
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(file)
 }
 
 pub(super) fn osc52_response(selection: ClipboardSelection, text: &str) -> Vec<u8> {

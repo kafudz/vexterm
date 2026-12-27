@@ -8,6 +8,9 @@ use super::*;
 /// the COLRv1 color-line extend modes, the three-point linear rotation
 /// point, the WHATWG two-circle radial gradient with focal points, transform
 /// and clip stacks, and all PaintComposite Porter-Duff and blend modes.
+const MAX_PAINTER_CLIP_DEPTH: usize = 16;
+const MAX_PAINTER_LAYER_DEPTH: usize = 16;
+
 pub(in crate::render) struct ColrPainter<'a> {
     context: &'a mut ScaleContext,
     font_ref: SwashFontRef<'a>,
@@ -20,7 +23,9 @@ pub(in crate::render) struct ColrPainter<'a> {
     current: ColrAffine,
     transform_stack: Vec<ColrAffine>,
     clips: Vec<Vec<u8>>,
+    skipped_clips: usize,
     layers: Vec<(Vec<[f32; 4]>, ttf_parser::colr::CompositeMode)>,
+    skipped_layers: usize,
     outline: Option<ColrOutline>,
 }
 
@@ -48,10 +53,12 @@ impl<'a> ColrPainter<'a> {
             current: ColrAffine::IDENTITY,
             transform_stack: Vec::new(),
             clips: Vec::new(),
+            skipped_clips: 0,
             layers: vec![(
                 vec![[0.0; 4]; width * height],
                 ttf_parser::colr::CompositeMode::SourceOver,
             )],
+            skipped_layers: 0,
             outline: None,
         }
     }
@@ -89,6 +96,12 @@ impl<'a> ColrPainter<'a> {
     }
 
     pub(in crate::render) fn fill(&mut self, fill: ColrFill) {
+        if self.skipped_layers > 0 {
+            // Drop any outline from this skipped subtree so it cannot be
+            // reused by a later sibling paint.
+            self.outline = None;
+            return;
+        }
         let Some(outline) = self.outline.take() else {
             return;
         };
@@ -216,7 +229,12 @@ impl ttf_parser::colr::Painter<'_> for ColrPainter<'_> {
             }
             let width = usize::try_from(image.placement.width).unwrap_or(0);
             let height = usize::try_from(image.placement.height).unwrap_or(0);
-            if width == 0 || height == 0 || width > 512 || height > 512 {
+            if width == 0
+                || height == 0
+                || width > 512
+                || height > 512
+                || width.checked_mul(height) != Some(image.data.len())
+            {
                 break 'build None;
             }
             let transform = self.canvas_transform(self.current);
@@ -292,6 +310,10 @@ impl ttf_parser::colr::Painter<'_> for ColrPainter<'_> {
     }
 
     fn push_clip(&mut self) {
+        if self.clips.len() >= MAX_PAINTER_CLIP_DEPTH {
+            self.skipped_clips = self.skipped_clips.saturating_add(1);
+            return;
+        }
         let mut mask = vec![0u8; self.width * self.height];
         if let Some(outline) = &self.outline {
             for cy in 0..self.height {
@@ -305,6 +327,10 @@ impl ttf_parser::colr::Painter<'_> for ColrPainter<'_> {
     }
 
     fn push_clip_box(&mut self, clip_box: ttf_parser::colr::ClipBox) {
+        if self.clips.len() >= MAX_PAINTER_CLIP_DEPTH {
+            self.skipped_clips = self.skipped_clips.saturating_add(1);
+            return;
+        }
         let inverse = self.canvas_transform(self.current).invert();
         let mut mask = vec![0u8; self.width * self.height];
         if let Some(inverse) = inverse {
@@ -325,15 +351,27 @@ impl ttf_parser::colr::Painter<'_> for ColrPainter<'_> {
     }
 
     fn pop_clip(&mut self) {
+        if self.skipped_clips > 0 {
+            self.skipped_clips -= 1;
+            return;
+        }
         self.clips.pop();
     }
 
     fn push_layer(&mut self, mode: ttf_parser::colr::CompositeMode) {
+        if self.layers.len() >= MAX_PAINTER_LAYER_DEPTH {
+            self.skipped_layers = self.skipped_layers.saturating_add(1);
+            return;
+        }
         self.layers
             .push((vec![[0.0; 4]; self.width * self.height], mode));
     }
 
     fn pop_layer(&mut self) {
+        if self.skipped_layers > 0 {
+            self.skipped_layers -= 1;
+            return;
+        }
         let Some((top, mode)) = self.layers.pop() else {
             return;
         };

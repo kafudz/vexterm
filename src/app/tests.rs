@@ -376,3 +376,91 @@ fn title_alert_expires_without_clobbering_terminal_title() {
     assert!(alert.is_none());
     assert_eq!(terminal.title(), "new-prompt");
 }
+
+#[cfg(unix)]
+fn unique_printer_test_path(label: &str) -> std::path::PathBuf {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!(
+        "vexterm-printer-test-{}-{unique}-{label}",
+        std::process::id()
+    ))
+}
+
+#[test]
+#[cfg(unix)]
+fn printer_file_creation_is_private_and_tightens_existing_files() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = unique_printer_test_path("private");
+    let _ = std::fs::remove_file(&path);
+    {
+        let mut file = open_printer_file(&path).expect("create printer file");
+        file.write_all(b"hello\n").expect("write printer output");
+        let mode = file.metadata().expect("metadata").permissions().mode();
+        assert_eq!(mode & 0o077, 0, "printer file must be private");
+    }
+    {
+        let mut file = open_printer_file(&path).expect("reopen printer file");
+        file.write_all(b"world\n").expect("append printer output");
+    }
+    assert_eq!(std::fs::read(&path).expect("read"), b"hello\nworld\n");
+
+    // A pre-existing group/world-accessible own file must be tightened to
+    // 0600 before appending, not left readable by other users.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod shared");
+    {
+        let mut file = open_printer_file(&path).expect("tighten own file");
+        assert_eq!(
+            file.metadata().expect("metadata").permissions().mode() & 0o777,
+            0o600
+        );
+        file.write_all(b"tightened\n").expect("append");
+    }
+    assert_eq!(
+        std::fs::read(&path).expect("read"),
+        b"hello\nworld\ntightened\n"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn printer_file_open_refuses_symlinks() {
+    let target = unique_printer_test_path("symlink-target");
+    let link = unique_printer_test_path("symlink-link");
+    let _ = std::fs::remove_file(&target);
+    let _ = std::fs::remove_file(&link);
+    std::fs::write(&target, b"existing").expect("write target");
+    std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+    let error = open_printer_file(&link).expect_err("must refuse symlink");
+    assert_ne!(error.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(std::fs::read(&target).expect("target intact"), b"existing");
+    let _ = std::fs::remove_file(&link);
+    let _ = std::fs::remove_file(&target);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn printer_file_open_rejects_fifos_without_blocking() {
+    let path = unique_printer_test_path("fifo");
+    let _ = std::fs::remove_file(&path);
+    let status = std::process::Command::new("mkfifo").arg(&path).status();
+    let Ok(status) = status else {
+        return;
+    };
+    if !status.success() {
+        return;
+    }
+    let start = std::time::Instant::now();
+    let error = open_printer_file(&path).expect_err("must reject FIFO");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "opening a FIFO must not block"
+    );
+    assert_ne!(error.kind(), std::io::ErrorKind::NotFound);
+    let _ = std::fs::remove_file(&path);
+}

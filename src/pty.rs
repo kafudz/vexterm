@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
-use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use winit::event_loop::EventLoopProxy;
 
 use crate::config;
@@ -79,7 +79,37 @@ fn close_input(input: &SharedInput) {
     let (lock, data_available) = &**input;
     let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     state.closed = true;
+    // A dead input side must not keep a bounded-but-large backlog alive.
+    state.queue.clear();
+    state.queued_bytes = 0;
     data_available.notify_all();
+}
+
+/// Drains the input queue into the PTY master writer. On write failure the
+/// input state is closed and cleared so queued keystrokes cannot linger.
+fn write_input_loop(mut writer: Box<dyn Write + Send>, input: &SharedInput) {
+    let (lock, data_available) = &**input;
+    loop {
+        let chunk = {
+            let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            loop {
+                if let Some(chunk) = state.queue.pop_front() {
+                    state.queued_bytes = state.queued_bytes.saturating_sub(chunk.len());
+                    break chunk;
+                }
+                if state.closed {
+                    return;
+                }
+                state = data_available
+                    .wait(state)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        };
+        if writer.write_all(&chunk).is_err() {
+            close_input(input);
+            return;
+        }
+    }
 }
 
 /// Owns the PTY master and a bounded writer queue. The read and child-wait
@@ -116,42 +146,34 @@ impl PtySession {
 
         let mut reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
-        let mut child = pair.slave.spawn_command(command)?;
+        let child = pair.slave.spawn_command(command)?;
         let mut killer = child.clone_killer();
         drop(pair.slave);
 
         let output: SharedOutput = Arc::new((Mutex::new(OutputState::default()), Condvar::new()));
         let input: SharedInput = Arc::new((Mutex::new(InputState::default()), Condvar::new()));
+        // Keep a handle shared with the child-wait thread so a failed setup
+        // step can still kill and reap the child (no zombies or orphans even
+        // when thread spawning fails).
+        type SharedChild = Arc<Mutex<Box<dyn Child + Send + Sync>>>;
+        let child: SharedChild = Arc::new(Mutex::new(child));
+        let reap_failed_spawn =
+            |child: &SharedChild, killer: &mut Box<dyn ChildKiller + Send + Sync>| {
+                close_input(&input);
+                close_output(&output);
+                let _ = killer.kill();
+                let mut child = child
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let _ = child.wait();
+            };
+
         let writer_input = Arc::clone(&input);
         if let Err(error) = thread::Builder::new()
             .name("vexterm-pty-writer".to_owned())
-            .spawn(move || {
-                let mut writer = writer;
-                let (lock, data_available) = &*writer_input;
-                loop {
-                    let chunk = {
-                        let mut state =
-                            lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                        loop {
-                            if let Some(chunk) = state.queue.pop_front() {
-                                state.queued_bytes = state.queued_bytes.saturating_sub(chunk.len());
-                                break chunk;
-                            }
-                            if state.closed {
-                                return;
-                            }
-                            state = data_available
-                                .wait(state)
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        }
-                    };
-                    if writer.write_all(&chunk).is_err() {
-                        break;
-                    }
-                }
-            })
+            .spawn(move || write_input_loop(writer, &writer_input))
         {
-            let _ = killer.kill();
+            reap_failed_spawn(&child, &mut killer);
             return Err(Box::new(error));
         }
 
@@ -204,16 +226,25 @@ impl PtySession {
                         }
                     }
                 }
+                // EOF/error or a closed consumer: publish the closed state so
+                // waiters stop waiting and take_output sees the final state.
+                close_output(&reader_output);
             })
         {
-            let _ = killer.kill();
+            reap_failed_spawn(&child, &mut killer);
             return Err(Box::new(error));
         }
 
+        let wait_child = Arc::clone(&child);
         if let Err(error) = thread::Builder::new()
             .name("vexterm-child-wait".to_owned())
             .spawn(move || {
-                let result = child.wait();
+                let result = {
+                    let mut child = wait_child
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    child.wait()
+                };
                 let status = match result {
                     Ok(status) => format!("process exited: {status:?}"),
                     Err(error) => format!("process wait failed: {error}"),
@@ -221,10 +252,10 @@ impl PtySession {
                 let _ = proxy.send_event(UiEvent::PtyExit(status));
             })
         {
-            close_output(&output);
-            let _ = killer.kill();
+            reap_failed_spawn(&child, &mut killer);
             return Err(Box::new(error));
         }
+        drop(child);
 
         Ok(Self {
             master: pair.master,
@@ -251,6 +282,7 @@ impl PtySession {
     pub fn write(&self, bytes: Vec<u8>) -> usize {
         let (lock, data_available) = &*self.input;
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let closed = state.closed;
         let mut dropped = 0usize;
         for chunk in bytes.chunks(config::MAX_INPUT_CHUNK) {
             if !enqueue_input_chunk(&mut state, chunk) {
@@ -260,10 +292,14 @@ impl PtySession {
         drop(state);
         data_available.notify_all();
         if dropped > 0 {
-            eprintln!(
-                "vexterm: PTY input queue full ({} bytes queued); dropped {dropped} bytes — child not reading stdin?",
-                config::MAX_INPUT_QUEUE_BYTES
-            );
+            if closed {
+                eprintln!("vexterm: PTY input is closed; dropped {dropped} bytes");
+            } else {
+                eprintln!(
+                    "vexterm: PTY input queue full ({} bytes queued); dropped {dropped} bytes — child not reading stdin?",
+                    config::MAX_INPUT_QUEUE_BYTES
+                );
+            }
         }
         dropped
     }
@@ -323,5 +359,57 @@ mod tests {
             .queue
             .iter()
             .all(|chunk| chunk.len() <= MAX_OUTPUT_CHUNK_BYTES));
+    }
+
+    #[test]
+    fn close_input_clears_the_queued_backlog() {
+        let input: SharedInput = Arc::new((Mutex::new(InputState::default()), Condvar::new()));
+        {
+            let (lock, _) = &*input;
+            let mut state = lock.lock().unwrap();
+            assert!(enqueue_input_chunk(&mut state, b"first"));
+            assert!(enqueue_input_chunk(&mut state, b"second"));
+        }
+        close_input(&input);
+        let (lock, _) = &*input;
+        let state = lock.lock().unwrap();
+        assert!(state.closed);
+        assert!(state.queue.is_empty());
+        assert_eq!(state.queued_bytes, 0);
+    }
+
+    struct FailingWriter;
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "simulated closed PTY",
+            ))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn writer_error_closes_input_and_drops_the_remaining_backlog() {
+        let input: SharedInput = Arc::new((Mutex::new(InputState::default()), Condvar::new()));
+        {
+            let (lock, _) = &*input;
+            let mut state = lock.lock().unwrap();
+            assert!(enqueue_input_chunk(&mut state, b"will-fail"));
+            assert!(enqueue_input_chunk(&mut state, b"must-be-cleared"));
+        }
+        write_input_loop(Box::new(FailingWriter), &input);
+        let (lock, _) = &*input;
+        let state = lock.lock().unwrap();
+        assert!(state.closed, "write failure must close the input queue");
+        assert!(
+            state.queue.is_empty(),
+            "queued input must not linger after the writer fails"
+        );
+        assert_eq!(state.queued_bytes, 0);
     }
 }

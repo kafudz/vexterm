@@ -695,3 +695,17 @@ fn dimensions_are_bounded() {
     assert_eq!(term.cols(), config::MAX_COLS);
     assert_eq!(term.rows(), config::MAX_ROWS);
 }
+
+#[test]
+fn sixel_decoder_rejects_oversized_and_malformed_payloads() {
+    assert!(decode_sixel(b"#1;2;100;0;0!1025~").is_none());
+    let mut oversized = String::from("\"1;1;600;600#1;2;100;0;0");
+    for _ in 0..100 {
+        oversized.push_str("!600~-");
+    }
+    assert!(decode_sixel(oversized.as_bytes()).is_none());
+    // Negative indices/repeats and truncated commands stay harmless.
+    assert!(decode_sixel(b"#-1;2;999;999;999").is_none());
+    assert!(decode_sixel(b"#1;2;100;0;0!-5~").is_some());
+    assert!(decode_sixel(b"\"1;1;1;1").is_none());
+}

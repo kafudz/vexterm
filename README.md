@@ -43,7 +43,8 @@ Also supported: IRM insert mode (`CSI 4h`), DECSCNM reverse video
 `VEXTERM_WORD_DELIMITERS`), key remaps (`VEXTERM_KEYMAP="F9=\e[20~;q=quit"`),
 DEC printer spooling (`CSI 5i` / `?5i` / `4i` → `VEXTERM_PRINTER_FILE`,
 default `$XDG_RUNTIME_DIR/vexterm-printer.log`, falling back to
-`/tmp/vexterm-printer.log`; opened `O_NOFOLLOW` with `0600` perms), window
+`/tmp/vexterm-printer.log`; opened with `O_NOFOLLOW`/`O_NONBLOCK` as a
+regular file owned by the current user and kept at mode `0600`), window
 operations (`CSI …t` reports and
 resizes), DECRQSS status reports (`DCS $q … ST` for cursor style, SGR
 attributes, and scroll region), sixel images, full UAX #9 bidirectional
@@ -55,6 +56,20 @@ bounded painter fallback (solid, three-point linear, two-circle focal-point
 radial, and sweep gradients with pad/repeat/reflect over the stops' own
 interval; transforms, clips, layers, and all COLR composite modes —
 Porter-Duff, Plus, separable and non-separable HSL blends in sRGB).
+
+## Packaging
+
+- `packaging/local/PKGBUILD` builds `vexterm` from the current source tree
+  (including uncommitted changes) and derives `pkgver` from `Cargo.toml`.
+  Run `cd packaging/local && makepkg -si`, or use
+  `scripts/build-package.sh` to build from a scratch copy into `dist/`.
+- `packaging/git/PKGBUILD` builds the `vexterm-git` VCS package from the
+  GitHub repository with a dynamic `pkgver()`.
+- `scripts/release.sh` cuts patch-only releases: it bumps `Cargo.toml` /
+  `Cargo.lock`, promotes `CHANGELOG.md`, updates the static `pkgver` in
+  `packaging/git/PKGBUILD`, verifies formatting/lints/tests, then commits
+  and tags that release commit and pushes branch and tag atomically.
+  Pushing the tag triggers the GitHub workflow that attaches Arch packages.
 
 ## License
 

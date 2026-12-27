@@ -589,13 +589,22 @@ pub(super) fn normalize_font_size(requested: f32) -> Option<f32> {
 /// otherwise leave uneven gaps or clipped glyphs, so some sizes looked
 /// sharper than others. The change is at most half a pixel of advance.
 pub(super) fn snapped_raster_size(font: &Font, size: f32) -> f32 {
-    let advance = font.metrics('M', size).advance_width;
+    if !size.is_finite() || size <= 0.0 {
+        return size;
+    }
+    snapped_size_for_advance(size, font.metrics('M', size).advance_width)
+}
+
+pub(super) fn snapped_size_for_advance(size: f32, advance: f32) -> f32 {
     if !advance.is_finite() || advance <= 0.0 {
         return size;
     }
     let snapped = size * advance.round().max(1.0) / advance;
     if snapped.is_finite() && snapped > 0.0 {
-        snapped
+        // Snapping only corrects the fractional advance; a malformed font
+        // with a near-zero advance must not inflate raster_size and glyph
+        // allocations (e.g. 15px -> 15,000,000px).
+        snapped.clamp(size * 0.85, size * 1.15)
     } else {
         size
     }

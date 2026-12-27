@@ -172,17 +172,20 @@ impl VextermApp {
                     );
                 }
                 WindowRequest::ReportSizePixels => {
-                    let border = config::BORDER_PX.saturating_mul(2) as i32;
+                    let border =
+                        u32::try_from(config::BORDER_PX.saturating_mul(2)).unwrap_or(u32::MAX);
                     let (width, height) = self
                         .window
                         .as_ref()
                         .map(|window| {
                             let size = window.inner_size();
-                            (size.width as i32 - border, size.height as i32 - border)
+                            (
+                                size.width.saturating_sub(border),
+                                size.height.saturating_sub(border),
+                            )
                         })
                         .unwrap_or((0, 0));
-                    self.pty
-                        .write(format!("\x1b[4;{};{}t", height.max(0), width.max(0)).into_bytes());
+                    self.write_child(format!("\x1b[4;{};{}t", height, width).into_bytes());
                 }
                 WindowRequest::ReportSizeChars => {
                     self.write_child(window_char_report(

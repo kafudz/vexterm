@@ -192,7 +192,7 @@ impl Renderer {
                             pixels,
                             width,
                             height,
-                            mark_x as isize,
+                            isize::try_from(mark_x).unwrap_or(isize::MAX),
                             mark_y,
                             mark_glyph,
                             GlyphDrawStyle {

@@ -127,22 +127,19 @@ impl Terminal {
         }
         let auto_wrap = self.modes.auto_wrap;
         let cols = self.cols;
+        // A stale wrap_pending flag must never override auto-wrap mode.
+        let wrap_pending = self.screen().wrap_pending && auto_wrap;
         // At the left margin there is no preceding printed cell. Preserve the
         // dotted-circle behavior for leading combining/format scalars.
-        if !self.screen().wrap_pending
-            && self.screen().col == 0
-            && UnicodeWidthChar::width(scalar) == Some(0)
-        {
+        if !wrap_pending && self.screen().col == 0 && UnicodeWidthChar::width(scalar) == Some(0) {
             return false;
         }
 
         let (row, col) = {
             let screen = self.screen();
-            // wrap_pending is only set when auto_wrap is true (see put_char).
-            // This invariant keeps the branch below correct.
-            debug_assert!(!screen.wrap_pending || auto_wrap);
+            let wrap_pending = screen.wrap_pending && auto_wrap;
             let at_right_margin_without_wrap = !auto_wrap && screen.col == cols.saturating_sub(1);
-            let mut col = if screen.wrap_pending || at_right_margin_without_wrap {
+            let mut col = if wrap_pending || at_right_margin_without_wrap {
                 screen.col
             } else {
                 screen.col.saturating_sub(1)
@@ -177,7 +174,7 @@ impl Terminal {
         let fallback_style = self.style;
         let screen = self.screen_mut();
         let cursor_col = screen.col;
-        let wrap_pending = screen.wrap_pending;
+        let wrap_pending = screen.wrap_pending && auto_wrap;
 
         let can_expand = new_width > old_width
             && col.saturating_add(1) < cols
@@ -233,25 +230,26 @@ impl Terminal {
         // (at the start of a row, before the first visible base scalar) or
         // in the preceding cell's tail (mid-row, where they logically sit).
         let bidi_control = is_bidi_format_control(mark);
+        let auto_wrap = self.modes.auto_wrap;
+        let cols = self.cols;
         let needs_dotted_circle = !bidi_control && {
             let screen = self.screen();
-            !screen.wrap_pending && screen.col == 0
+            !(screen.wrap_pending && auto_wrap) && screen.col == 0
         };
         if needs_dotted_circle {
             self.put_char('\u{25cc}');
         }
-        let auto_wrap = self.modes.auto_wrap;
-        let cols = self.cols;
         let screen = self.screen_mut();
+        let wrap_pending = screen.wrap_pending && auto_wrap;
         let row = screen.row;
-        if bidi_control && !screen.wrap_pending && screen.col == 0 {
+        if bidi_control && !wrap_pending && screen.col == 0 {
             if let Some(cell) = screen.lines.get_mut(row).and_then(|line| line.get_mut(0)) {
                 let _ = cell.push_prefix_scalar(mark);
             }
             return;
         }
         let at_right_margin_without_wrap = !auto_wrap && screen.col == cols.saturating_sub(1);
-        let mut col = if screen.wrap_pending || at_right_margin_without_wrap {
+        let mut col = if wrap_pending || at_right_margin_without_wrap {
             screen.col
         } else {
             screen.col.saturating_sub(1)

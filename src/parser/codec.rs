@@ -59,7 +59,9 @@ pub fn base64_decode(input: &[u8], limit: usize) -> Option<Vec<u8>> {
     }
     let mut output = Vec::with_capacity(maximum.min(limit));
     let (chunks, remainder) = input.as_chunks::<4>();
-    debug_assert!(remainder.is_empty());
+    if !remainder.is_empty() {
+        return None;
+    }
     let chunk_count = chunks.len();
     for (index, chunk) in chunks.iter().enumerate() {
         let last = index + 1 == chunk_count;

@@ -1,54 +1,8 @@
 #!/usr/bin/env bash
-# vexterm post-commit hook: keep PKGBUILD in sync automatically.
-#
-# After every commit it bumps pkgrel by 1 and re-pins _commit to the
-# commit just made, as a tiny follow-up "PKGBUILD: pin _commit..."
-# commit. Trade-off (by design — a commit cannot contain its own
-# hash): history gains an extra pin commit per change and _commit
-# always lags HEAD by exactly that one pin commit. That is the
-# standard VCS-package pattern (the pin commit is the first commit
-# whose tree is buildable from the PKGBUILD as-is); pkgrel growth is
-# reset to 1 by scripts/release.sh. Disable per-commit with
-# VEXTERM_SKIP_HOOK=1, or entirely by unsetting core.hooksPath.
-# The Downloads copy sync is opt-in via VEXTERM_PKGBUILD_COPY=path.
-#
-# Install: git config core.hooksPath scripts/git-hooks
-set -uo pipefail
-
-[ "${VEXTERM_SKIP_HOOK:-}" = "1" ] && exit 0
-
-cd "$(git rev-parse --show-toplevel)" || exit 0
-[ -f PKGBUILD ] || exit 0
-
-HEAD_COMMIT=$(git rev-parse HEAD)
-HEAD_MSG=$(git log -1 --format=%s)
-case "$HEAD_MSG" in
-  "PKGBUILD:"*) exit 0 ;;  # already a pin commit; nothing to do
-esac
-
-CURRENT_PIN=$(sed -n 's/^_commit=//p' PKGBUILD | head -1)
-CURRENT_REL=$(sed -n 's/^pkgrel=//p' PKGBUILD | head -1)
-if [ "$CURRENT_PIN" = "$HEAD_COMMIT" ]; then
-  exit 0  # already pinned to HEAD
-fi
-
-# Don't churn pkgrel for release commits (scripts/release.sh owns it).
-case "$HEAD_MSG" in
-  "Release "?"."*"."*) NEXT_REL=1 ;;
-  *) NEXT_REL=$((CURRENT_REL + 1)) ;;
-esac
-
-sed -i "s/^_commit=.*/_commit=$HEAD_COMMIT/" PKGBUILD
-sed -i "s/^pkgrel=.*/pkgrel=$NEXT_REL/" PKGBUILD
-bash -n PKGBUILD || { git checkout -- PKGBUILD; exit 0; }
-
-git add PKGBUILD
-if ! git diff --cached --quiet; then
-  git commit -q -m "PKGBUILD: pin _commit to ${HEAD_COMMIT:0:7}, pkgrel $NEXT_REL" \
-    || git reset -q HEAD -- PKGBUILD
-  if [ -n "${VEXTERM_PKGBUILD_COPY:-}" ]; then
-    mkdir -p "$(dirname "$VEXTERM_PKGBUILD_COPY")"
-    cp PKGBUILD "$VEXTERM_PKGBUILD_COPY" 2>/dev/null || true
-  fi
-fi
+# No post-commit maintenance is required: packaging/local/PKGBUILD derives
+# its pkgver from Cargo.toml and builds from the local tree, and
+# packaging/git/PKGBUILD computes its pkgver dynamically from git. This
+# no-op stub is kept so existing `core.hooksPath scripts/git-hooks`
+# installations (which used to auto-pin a root PKGBUILD `_commit` and bump
+# `pkgrel` on every commit) keep working without errors.
 exit 0

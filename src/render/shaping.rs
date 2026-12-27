@@ -3,6 +3,18 @@
 
 use super::*;
 
+/// Defensive fallback for cache lookup; the entry is always populated above
+/// before this can be used, so it only avoids a panic path in release builds.
+fn empty_glyph_bitmap() -> GlyphBitmap {
+    GlyphBitmap {
+        xmin: 0,
+        ymin: 0,
+        advance_width: 0.0,
+        width: 0,
+        height: 0,
+        bitmap: Vec::new(),
+    }
+}
 impl Renderer {
     pub(super) fn shape_cluster(&mut self, text: &str) -> Option<(usize, Arc<[ShapedGlyph]>)> {
         self.shape_text(
@@ -373,12 +385,14 @@ impl Renderer {
         let key = GlyphCacheKey::BoldScalar(ch);
         if !self.glyph_cache.contains_key(&key) {
             let font_size = self.raster_size;
-            let glyph = {
-                let face_data = match self.bold_font.as_ref() {
-                    Some(face) => Arc::clone(&face.data),
-                    None => Arc::clone(&self.fonts[0].data),
-                };
-                hinted_glyph(&mut self.swash_context, &face_data, ch, font_size)
+            let glyph = match self
+                .bold_font
+                .as_ref()
+                .or_else(|| self.fonts.first())
+                .map(|face| Arc::clone(&face.data))
+            {
+                Some(face_data) => hinted_glyph(&mut self.swash_context, &face_data, ch, font_size),
+                None => empty_glyph_bitmap(),
             };
             self.make_glyph_cache_room(glyph.bitmap.len());
             self.glyph_cache_bytes = self.glyph_cache_bytes.saturating_add(glyph.bitmap.len());
@@ -386,8 +400,8 @@ impl Renderer {
             self.glyph_cache_order.push_back(key);
         }
         self.glyph_cache
-            .get(&key)
-            .expect("bold glyph cache entry inserted")
+            .entry(key)
+            .or_insert_with(empty_glyph_bitmap)
     }
 
     pub(super) fn glyph(&mut self, ch: char) -> &GlyphBitmap {
@@ -408,19 +422,27 @@ impl Renderer {
                 .position(|face| face.font.has_glyph(ch))
                 .unwrap_or(0);
             let font_size = self.raster_size;
-            let face_data = Arc::clone(&self.fonts[face_index].data);
-            let glyph = hinted_glyph(&mut self.swash_context, &face_data, ch, font_size);
+            let glyph = match self.fonts.get(face_index) {
+                Some(face) => {
+                    let face_data = Arc::clone(&face.data);
+                    hinted_glyph(&mut self.swash_context, &face_data, ch, font_size)
+                }
+                None => empty_glyph_bitmap(),
+            };
             self.make_glyph_cache_room(glyph.bitmap.len());
             self.glyph_cache_bytes = self.glyph_cache_bytes.saturating_add(glyph.bitmap.len());
             self.glyph_cache.insert(key, glyph);
             self.glyph_cache_order.push_back(key);
         }
         self.glyph_cache
-            .get(&key)
-            .expect("glyph cache entry inserted")
+            .entry(key)
+            .or_insert_with(empty_glyph_bitmap)
     }
 
     pub(super) fn glyph_index(&mut self, face_index: usize, glyph_id: u16) -> &GlyphBitmap {
+        // Key by the face actually rasterized so out-of-range indices cannot
+        // create duplicate cache entries that disagree with the clamped lookup.
+        let face_index = face_index.min(self.fonts.len().saturating_sub(1));
         let key = GlyphCacheKey::Indexed {
             face_index,
             glyph_id,
@@ -435,18 +457,22 @@ impl Renderer {
             {
                 self.profile.glyph_misses = self.profile.glyph_misses.saturating_add(1);
             }
-            let face_index = face_index.min(self.fonts.len().saturating_sub(1));
             let font_size = self.raster_size;
-            let face_data = Arc::clone(&self.fonts[face_index].data);
-            let glyph = hinted_glyph_id(&mut self.swash_context, &face_data, glyph_id, font_size);
+            let glyph = match self.fonts.get(face_index) {
+                Some(face) => {
+                    let face_data = Arc::clone(&face.data);
+                    hinted_glyph_id(&mut self.swash_context, &face_data, glyph_id, font_size)
+                }
+                None => empty_glyph_bitmap(),
+            };
             self.make_glyph_cache_room(glyph.bitmap.len());
             self.glyph_cache_bytes = self.glyph_cache_bytes.saturating_add(glyph.bitmap.len());
             self.glyph_cache.insert(key, glyph);
             self.glyph_cache_order.push_back(key);
         }
         self.glyph_cache
-            .get(&key)
-            .expect("indexed glyph cache entry inserted")
+            .entry(key)
+            .or_insert_with(empty_glyph_bitmap)
     }
 
     /// Glyph from the real SemiBold/Bold companion face by glyph id.
@@ -457,19 +483,25 @@ impl Renderer {
         let key = GlyphCacheKey::IndexedBold { glyph_id };
         if !self.glyph_cache.contains_key(&key) {
             let font_size = self.raster_size;
-            let face_data = match self.bold_font.as_ref() {
-                Some(face) => Arc::clone(&face.data),
-                None => Arc::clone(&self.fonts[0].data),
+            let glyph = match self
+                .bold_font
+                .as_ref()
+                .or_else(|| self.fonts.first())
+                .map(|face| Arc::clone(&face.data))
+            {
+                Some(face_data) => {
+                    hinted_glyph_id(&mut self.swash_context, &face_data, glyph_id, font_size)
+                }
+                None => empty_glyph_bitmap(),
             };
-            let glyph = hinted_glyph_id(&mut self.swash_context, &face_data, glyph_id, font_size);
             self.make_glyph_cache_room(glyph.bitmap.len());
             self.glyph_cache_bytes = self.glyph_cache_bytes.saturating_add(glyph.bitmap.len());
             self.glyph_cache.insert(key, glyph);
             self.glyph_cache_order.push_back(key);
         }
         self.glyph_cache
-            .get(&key)
-            .expect("bold indexed glyph cache entry inserted")
+            .entry(key)
+            .or_insert_with(empty_glyph_bitmap)
     }
 
     pub(super) fn make_glyph_cache_room(&mut self, additional_bytes: usize) {

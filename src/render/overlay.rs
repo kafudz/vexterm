@@ -108,7 +108,7 @@ impl Renderer {
                             pixels,
                             width,
                             height,
-                            gx as isize,
+                            isize::try_from(gx).unwrap_or(isize::MAX),
                             gy,
                             glyph,
                             GlyphDrawStyle {

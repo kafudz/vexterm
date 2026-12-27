@@ -399,7 +399,12 @@ pub(in crate::render) fn sample_mask_bilinear(
         if i < 0 || j < 0 || i as usize >= width || j as usize >= height {
             return 0.0;
         }
-        f32::from(mask[j as usize * width + i as usize]) / 255.0
+        let index = (j as usize)
+            .checked_mul(width)
+            .and_then(|row| row.checked_add(i as usize));
+        index
+            .and_then(|index| mask.get(index))
+            .map_or(0.0, |coverage| f32::from(*coverage) / 255.0)
     };
     let gx = x - 0.5;
     let gy = y - 0.5;

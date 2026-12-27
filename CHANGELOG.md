@@ -15,9 +15,18 @@ here.
 ## Unreleased
 
 - `packaging/local/PKGBUILD` builds the Arch package from the local
-  source tree.
+  source tree, deriving `pkgver` from `Cargo.toml`.
 - `packaging/git/PKGBUILD` builds the `vexterm-git` VCS package from the
-  GitHub repository.
+  GitHub repository with a dynamic `pkgver()`.
+- `scripts/build-package.sh` builds `packaging/local/PKGBUILD` in a
+  scratch copy (keeping the worktree clean) and copies the package plus
+  `PKGBUILD` to `dist/`.
+- Release flow: `scripts/release.sh` updates `Cargo.toml`, `Cargo.lock`,
+  `CHANGELOG.md` and the static `pkgver` in `packaging/git/PKGBUILD`,
+  runs fmt/clippy/tests (and `makepkg --printsrcinfo` when available),
+  commits once, tags that release commit (no PKGBUILD pin commit), and
+  pushes branch and tag atomically. `scripts/git-hooks/post-commit` is
+  now a no-op compatibility stub.
 - Fix: shrinking the window on the alternate screen left the cursor
   outside the grid (found by fuzzing).
 - Fix: C0 controls inside ESC and CSI sequences are now executed.
@@ -28,12 +37,20 @@ here.
 - Added `cargo-fuzz` targets and a scripted vttest conformance run
   (`scripts/conformance.py`), both run in CI.
 - Split `parser.rs`, `render/cell.rs` and `render/colr.rs` into modules.
-- Release flow: the version tag is now placed on the PKGBUILD pin
-  commit, so the tagged PKGBUILD builds the released source instead of
-  the previously pinned commit. CI refuses to package a tag whose
-  `_commit` differs from the tagged tree (PKGBUILD aside).
-- `scripts/release.sh` runs fmt and clippy itself, skips the git hooks
-  for its own two commits, and pushes branch and tag atomically.
+- Hardening: PTY setup failures close descriptors, clear queued input
+  and kill/reap the child; reader/writer errors close the corresponding
+  state so blocked writers cannot spin; output and input queues remain
+  bounded and child waits stay off the UI thread.
+- Hardening: CAN/SUB now aborts OSC, ignored string and sixel/DECRQSS
+  states as well as DCS, and sixel/DECRQSS payload caps account for
+  two-byte escape pairs. Malformed sixel payloads are rejected.
+- Hardening: removed panic-capable indexing from glyph lookup and cache
+  fallbacks, bounded font-advance snapping, guarded renderer damage and
+  bitmap coordinate arithmetic, and bounded COLRv1 layer/clip depth and
+  image payload validation.
+- Hardening: DEC printer output open refuses symlinks/FIFOs, verifies a
+  regular file owned by the current user, and tightens existing files to
+  mode `0600` before appending.
 
 ## 0.3.5 (tag `v0.3.5`)
 

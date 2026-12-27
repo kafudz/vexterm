@@ -173,36 +173,39 @@ impl VtParser {
             State::OscEscape => {
                 if byte == b'\\' || byte == 0x07 {
                     self.finish_osc(terminal, false);
+                } else if matches!(byte, 0x18 | 0x1a) {
+                    // CAN/SUB abort the string even after a pending ESC.
+                    self.osc.clear();
+                    self.state = State::Ground;
+                } else if self.osc.len().saturating_add(2) <= config::MAX_OSC_BYTES {
+                    self.osc.push(0x1b);
+                    self.osc.push(byte);
+                    self.state = State::Osc;
                 } else {
-                    if self.osc.len().saturating_add(2) <= config::MAX_OSC_BYTES {
-                        self.osc.push(0x1b);
-                        self.osc.push(byte);
-                        self.state = State::Osc;
-                    } else {
-                        self.osc.clear();
-                        self.state = State::IgnoredOsc;
-                    }
+                    self.osc.clear();
+                    self.state = State::IgnoredOsc;
                 }
             }
             State::IgnoredOsc => match byte {
                 0x07 => self.state = State::Ground,
+                0x18 | 0x1a => self.state = State::Ground,
                 0x1b => self.state = State::IgnoredOscEscape,
                 _ => {}
             },
             State::IgnoredOscEscape => {
-                self.state = if byte == b'\\' || byte == 0x07 {
+                self.state = if byte == b'\\' || byte == 0x07 || matches!(byte, 0x18 | 0x1a) {
                     State::Ground
                 } else {
                     State::IgnoredOsc
                 };
             }
-            State::IgnoredString => {
-                if byte == 0x1b {
-                    self.state = State::IgnoredStringEscape;
-                }
-            }
+            State::IgnoredString => match byte {
+                0x1b => self.state = State::IgnoredStringEscape,
+                0x18 | 0x1a => self.state = State::Ground,
+                _ => {}
+            },
             State::IgnoredStringEscape => {
-                self.state = if byte == b'\\' {
+                self.state = if byte == b'\\' || matches!(byte, 0x18 | 0x1a) {
                     State::Ground
                 } else {
                     State::IgnoredString
@@ -250,7 +253,11 @@ impl VtParser {
                 }
                 // CAN/SUB abort the string (VT500): drop the payload and
                 // return to Ground so following text still renders.
-                0x18 | 0x1a => self.state = State::Ground,
+                0x18 | 0x1a => {
+                    self.sixel.clear();
+                    self.sixel_overflow = false;
+                    self.state = State::Ground;
+                }
                 0x00..=0x1f => {} // other C0 controls carry no sixel/DECRQSS data
                 _ => {
                     if self.sixel.len() < config::MAX_SIXEL_PAYLOAD_BYTES {
@@ -268,9 +275,16 @@ impl VtParser {
                         self.finish_decrqss(terminal);
                     }
                     self.state = State::Ground;
+                } else if matches!(byte, 0x18 | 0x1a) {
+                    // CAN/SUB abort a DCS string even while the previous ESC
+                    // was being inspected as a possible ST introducer.
+                    self.sixel.clear();
+                    self.sixel_overflow = false;
+                    self.state = State::Ground;
                 } else {
-                    // Not ST: the ESC was payload noise; keep both bytes.
-                    if self.sixel.len() < config::MAX_SIXEL_PAYLOAD_BYTES {
+                    // Not ST: the ESC was payload noise; keep both bytes, but
+                    // never let the pair push the payload one byte past the cap.
+                    if self.sixel.len().saturating_add(2) <= config::MAX_SIXEL_PAYLOAD_BYTES {
                         self.sixel.push(0x1b);
                         self.sixel.push(byte);
                     } else {

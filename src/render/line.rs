@@ -88,7 +88,9 @@ impl Renderer {
         let mut col = 0_usize;
 
         while col < limit {
-            let cell = &line[col];
+            let Some(cell) = line.get(col) else {
+                break;
+            };
             if cell.wide_dummy {
                 col = col.saturating_add(1);
                 continue;

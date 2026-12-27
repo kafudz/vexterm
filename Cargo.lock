@@ -1859,6 +1859,7 @@ dependencies = [
  "fontdue",
  "libc",
  "portable-pty",
+ "rustix 1.1.6",
  "rustybuzz",
  "softbuffer",
  "swash",

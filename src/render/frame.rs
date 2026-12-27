@@ -151,7 +151,7 @@ impl Renderer {
         // any row being re-rendered. Damage those spans again.
         if let Some(prev_row) = self.prev_cursor_row {
             let y = border.saturating_add(prev_row.saturating_mul(self.cell_height));
-            damage.push((y, (y + self.cell_height).min(height)));
+            damage.push((y, y.saturating_add(self.cell_height).min(height)));
         }
         for &(a, b) in &self.prev_sixel_spans {
             damage.push((a, b.min(height)));
@@ -177,7 +177,7 @@ impl Renderer {
                 pixels[row_start..row_end].copy_from_slice(&self.row_cache[row]);
                 continue;
             }
-            damage.push((y, (y + self.cell_height).min(height)));
+            damage.push((y, y.saturating_add(self.cell_height).min(height)));
             self.render_line(RowRenderTarget {
                 line,
                 row,
@@ -275,7 +275,7 @@ impl Renderer {
                 .unwrap_or(col);
             let x = border.saturating_add(visual_col.saturating_mul(self.cell_width));
             let y = border.saturating_add(row.saturating_mul(self.cell_height));
-            damage.push((y, (y + self.cell_height).min(height)));
+            damage.push((y, y.saturating_add(self.cell_height).min(height)));
             let cursor = Rgb::new(config::CURSOR.0, config::CURSOR.1, config::CURSOR.2);
 
             match terminal.cursor_shape() {

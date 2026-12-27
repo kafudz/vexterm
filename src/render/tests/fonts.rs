@@ -27,6 +27,19 @@ fn snapped_raster_size_gives_whole_pixel_advance_at_every_size() {
 }
 
 #[test]
+fn snapping_is_bounded_for_degenerate_font_advances() {
+    // Tiny advances would otherwise multiply the requested size by a huge
+    // factor; invalid metrics leave the size unchanged.
+    assert_eq!(snapped_size_for_advance(15.0, 1e-6), 15.0 * 1.15);
+    assert_eq!(snapped_size_for_advance(15.0, 1.4), 15.0 * 0.85);
+    assert_eq!(snapped_size_for_advance(15.0, 0.0), 15.0);
+    assert_eq!(snapped_size_for_advance(15.0, -1.0), 15.0);
+    assert_eq!(snapped_size_for_advance(15.0, f32::NAN), 15.0);
+    assert_eq!(snapped_size_for_advance(15.0, f32::INFINITY), 15.0);
+    assert!(snapped_size_for_advance(f32::NAN, 9.0).is_nan());
+}
+
+#[test]
 fn bold_companion_names_prefer_semibold_then_bold() {
     assert_eq!(
         bold_companion_names("JetBrainsMonoNerdFontMono-Regular.ttf"),
