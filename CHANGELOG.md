@@ -37,6 +37,22 @@ here.
 - Documented supported and deliberately unsupported/ignored sequences, the
   reproducible compatibility commands and the recorded test report in
   `docs/terminal-compatibility.md` and the README.
+- Added a Linux desktop compatibility harness (`scripts/desktop_compat.py`,
+  `scripts/desktop_probe.py`, `scripts/desktop_input.c` and the protocol XML
+  under `scripts/protocols/`): isolated Xvfb runs with openbox/fluxbox/i3/
+  icewm/rwm plus headless Wayland sessions (Sway, labwc, cage), covering
+  window basics, focus, resize/minimize where supported, HiDPI/fractional
+  scale, suspend/resume simulation (SIGSTOP/SIGCONT), output hotplug/
+  reconnect, clipboard/selection, keyboard layouts and OSC 52 policies.
+- Windows now size from logical metrics and re-apply the exact physical
+  size when the scale factor changes, so a HiDPI scale change preserves
+  the terminal grid while PTY pixel dimensions follow the scale; window
+  sizing uses pure helpers (`desired_window_size_for`, `pty_pixel_size_for`)
+  with regression tests, and IME preedit/commit text truncation shares
+  the UTF-8-safe `clamp_utf8_prefix` helper.
+- rwm focus handling no longer uses the EWMH-only
+  `xdotool windowactivate --sync`, which timed out under rwm; `windowfocus`
+  is used instead.
 
 ## 0.3.7 (tag `v0.3.7`)
 

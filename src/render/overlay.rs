@@ -19,7 +19,7 @@ impl Renderer {
         if row >= terminal.rows() || cursor_col >= terminal.cols() {
             return;
         }
-        let border = config::BORDER_PX;
+        let border = self.border_px();
         let y = border.saturating_add(row.saturating_mul(self.cell_height));
         if y >= height {
             return;

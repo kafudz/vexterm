@@ -19,7 +19,7 @@ impl Renderer {
         rect_selection: Option<RectSelection>,
         blink_on: bool,
     ) {
-        let border = config::BORDER_PX;
+        let border = self.border_px();
         let y = border.saturating_add(row.saturating_mul(self.cell_height));
         let mut visual_col = 0_usize;
         for &(start, unit_width) in bidi.order() {
@@ -83,7 +83,7 @@ impl Renderer {
                 return;
             }
         }
-        let border = config::BORDER_PX;
+        let border = self.border_px();
         let y = border.saturating_add(row.saturating_mul(self.cell_height));
         let mut col = 0_usize;
 
@@ -214,7 +214,9 @@ impl Renderer {
                 col = col.saturating_add(1);
                 continue;
             }
-            let x = config::BORDER_PX.saturating_add(col.saturating_mul(self.cell_width));
+            let x = self
+                .border_px()
+                .saturating_add(col.saturating_mul(self.cell_width));
             if x >= width {
                 break;
             }
@@ -253,7 +255,9 @@ impl Renderer {
         let cell_width = self.cell_width;
         let cell_height = self.cell_height;
         let baseline_offset = self.baseline_offset;
-        let x = config::BORDER_PX.saturating_add(start_col.saturating_mul(cell_width));
+        let x = self
+            .border_px()
+            .saturating_add(start_col.saturating_mul(cell_width));
         let run_columns = end_col.saturating_sub(start_col);
         let span = run_columns.saturating_mul(cell_width);
 
@@ -304,7 +308,9 @@ impl Renderer {
                 break;
             };
             let cell_columns = cell.display_width().clamp(1, 2);
-            let cell_x = config::BORDER_PX.saturating_add(col.saturating_mul(cell_width));
+            let cell_x = self
+                .border_px()
+                .saturating_add(col.saturating_mul(cell_width));
             let cell_span = cell_columns.saturating_mul(cell_width);
             let underline_color = style
                 .underline_color

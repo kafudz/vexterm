@@ -1274,3 +1274,48 @@ fn force_full_damage_after_expose_reuploads_everything() {
         "frame after expose should settle: {after:?}"
     );
 }
+
+#[test]
+fn renderer_scale_factor_preserves_logical_font_and_scales_cells_and_border() {
+    let Ok(mut renderer) = Renderer::new(None) else {
+        return;
+    };
+    let logical = renderer.font_size();
+    let (base_w, base_h) = renderer.cell_size();
+    let base_border = renderer.border_px();
+    assert_eq!(base_border, config::BORDER_PX);
+    assert_eq!(renderer.scale(), 1.0);
+
+    assert!(renderer.set_scale(2.0).unwrap());
+    assert_eq!(renderer.font_size(), logical);
+    assert_eq!(renderer.scale(), 2.0);
+    assert_eq!(renderer.border_px(), config::BORDER_PX * 2);
+    let (w2, h2) = renderer.cell_size();
+    assert!(
+        w2 >= base_w * 2 - 1 && w2 <= base_w * 2 + 3,
+        "scaled cell width {w2} vs base {base_w}"
+    );
+    assert!(
+        h2 >= base_h * 2 - 1 && h2 <= base_h * 2 + 3,
+        "scaled cell height {h2} vs base {base_h}"
+    );
+    // Fractional scale rounds the border and reloads a distinct raster size.
+    assert!(renderer.set_scale(1.5).unwrap());
+    assert_eq!(
+        renderer.border_px(),
+        (config::BORDER_PX as f64 * 1.5).round() as usize
+    );
+    assert!(!renderer.set_scale(1.5).unwrap());
+    assert!(!renderer.set_scale(f64::NAN).unwrap());
+    assert!(!renderer.set_scale(f64::INFINITY).unwrap());
+    assert!(!renderer.set_scale(0.0).unwrap());
+    // Invalid scale updates leave the previous valid scale untouched.
+    assert_eq!(renderer.scale(), 1.5);
+
+    // Restoring scale 1.0 returns to the original cell metrics.
+    assert!(renderer.set_scale(1.0).unwrap());
+    assert_eq!(renderer.cell_size(), (base_w, base_h));
+    assert_eq!(renderer.border_px(), config::BORDER_PX);
+    assert_eq!(normalize_scale(1e9), Some(8.0));
+    assert_eq!(normalize_scale(-1.0), None);
+}

@@ -135,7 +135,7 @@ impl Renderer {
         let prev_background = self.prev_frame_background;
         pixels.fill(background.packed());
 
-        let border = config::BORDER_PX;
+        let border = self.border_px();
         let rows = terminal.rows();
         // Bands damaged this frame (pixel rows, end exclusive).
         let mut damage: Vec<(usize, usize)> = Vec::new();

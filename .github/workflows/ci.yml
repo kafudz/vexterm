@@ -42,6 +42,22 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all -- --check
 
+  # Linux desktop compatibility: isolated Xvfb X11 runs (no WM suites
+  # because the lightweight window managers are not installed on CI).
+  # Wayland suites are skipped (missing compositors); N/A rows for
+  # unavailable hardware remain N/A without failing the job.
+  desktop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CARGO_TARGET_DIR: /tmp/vexterm-ci-target
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y xvfb xdotool x11-utils fonts-dejavu-core
+      - run: cargo build --locked
+      - run: python3 scripts/desktop_compat.py --only x11-core
+
   bench:
     runs-on: ubuntu-latest
     steps:

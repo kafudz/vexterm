@@ -3,7 +3,67 @@
 
 use super::*;
 
+/// Physical window size needed to display the current grid at the given
+/// cell metrics and total horizontal/vertical border margins. `border` is
+/// the sum of left+right / top+bottom margins (border_px * 2). Pure so the
+/// HiDPI "same grid, larger physical size" behavior is unit-testable.
+pub(super) fn desired_window_size_for(
+    cols: usize,
+    rows: usize,
+    cell_width: usize,
+    cell_height: usize,
+    border: usize,
+) -> PhysicalSize<u32> {
+    let width = cols.saturating_mul(cell_width).saturating_add(border);
+    let height = rows.saturating_mul(cell_height).saturating_add(border);
+    PhysicalSize::new(
+        u32::try_from(width).unwrap_or(u32::MAX),
+        u32::try_from(height).unwrap_or(u32::MAX),
+    )
+}
+
+/// PTY pixel dimensions for a cols x rows grid at the given cell
+/// metrics: cols * cell_width x rows * cell_height. Pure so the
+/// HiDPI scale-change pixel update is unit-testable.
+pub(super) fn pty_pixel_size_for(
+    cols: usize,
+    rows: usize,
+    cell_width: usize,
+    cell_height: usize,
+) -> (u32, u32) {
+    let width = cols.saturating_mul(cell_width).min(u32::MAX as usize) as u32;
+    let height = rows.saturating_mul(cell_height).min(u32::MAX as usize) as u32;
+    (width, height)
+}
+
+/// Truncate `text` to at most `max` bytes without splitting a UTF-8
+/// character. Shared by IME preedit and commit handling.
+pub(super) fn clamp_utf8_prefix(text: &mut String, max: usize) {
+    if text.len() <= max {
+        return;
+    }
+    let mut end = max;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+}
+
 impl VextermApp {
+    /// Physical window size needed to display the current grid at the
+    /// renderer's current (possibly scaled) cell and border metrics.
+    pub(super) fn desired_window_size(&self) -> PhysicalSize<u32> {
+        let (cell_width, cell_height) = self.renderer.cell_size();
+        let border = self.renderer.border_px().saturating_mul(2);
+        desired_window_size_for(
+            self.terminal.cols(),
+            self.terminal.rows(),
+            cell_width,
+            cell_height,
+            border,
+        )
+    }
+
     pub(super) fn change_font_size(&mut self, delta: Option<f32>) {
         let current_size = self.renderer.font_size();
         let requested = delta.map_or(config::FONT_SIZE, |amount| current_size + amount);
@@ -16,16 +76,17 @@ impl VextermApp {
             }
         }
         let (cell_width, cell_height) = self.renderer.cell_size();
+        let border = self.renderer.border_px().saturating_mul(2);
         let width = self
             .terminal
             .cols()
             .saturating_mul(cell_width)
-            .saturating_add(config::BORDER_PX.saturating_mul(2));
+            .saturating_add(border);
         let height = self
             .terminal
             .rows()
             .saturating_mul(cell_height)
-            .saturating_add(config::BORDER_PX.saturating_mul(2));
+            .saturating_add(border);
         let size_before_zoom = self.window.as_ref().map(|window| window.inner_size());
         if let Some(window) = &self.window {
             let _ = window.request_inner_size(PhysicalSize::new(width as u32, height as u32));
@@ -42,7 +103,7 @@ impl VextermApp {
     pub(super) fn sync_size(&mut self, width: u32, height: u32) {
         self.last_sync = Instant::now();
         let (cell_width, cell_height) = self.renderer.cell_size();
-        let border = config::BORDER_PX.saturating_mul(2);
+        let border = self.renderer.border_px().saturating_mul(2);
         let usable_width = (width as usize).saturating_sub(border);
         let usable_height = (height as usize).saturating_sub(border);
         let cols = (usable_width / cell_width.max(1)).clamp(2, config::MAX_COLS);
@@ -54,12 +115,8 @@ impl VextermApp {
         }
         self.terminal.resize(cols, rows);
         self.terminal.set_cell_height_px(cell_height);
-        self.pty.resize(
-            cols,
-            rows,
-            (cols.saturating_mul(cell_width)).min(u32::MAX as usize) as u32,
-            (rows.saturating_mul(cell_height)).min(u32::MAX as usize) as u32,
-        );
+        let (pixel_width, pixel_height) = pty_pixel_size_for(cols, rows, cell_width, cell_height);
+        self.pty.resize(cols, rows, pixel_width, pixel_height);
     }
 
     pub(super) fn draw(&mut self) {
@@ -141,7 +198,7 @@ impl VextermApp {
             match request {
                 WindowRequest::ResizeChars { rows, cols } => {
                     let (cell_width, cell_height) = self.renderer.cell_size();
-                    let border = config::BORDER_PX.saturating_mul(2);
+                    let border = self.renderer.border_px().saturating_mul(2);
                     let width = (cols as usize)
                         .saturating_mul(cell_width)
                         .saturating_add(border);
@@ -172,8 +229,8 @@ impl VextermApp {
                     );
                 }
                 WindowRequest::ReportSizePixels => {
-                    let border =
-                        u32::try_from(config::BORDER_PX.saturating_mul(2)).unwrap_or(u32::MAX);
+                    let border = u32::try_from(self.renderer.border_px().saturating_mul(2))
+                        .unwrap_or(u32::MAX);
                     let (width, height) = self
                         .window
                         .as_ref()
@@ -212,7 +269,7 @@ impl ApplicationHandler<UiEvent> for VextermApp {
             return;
         }
         let (cell_width, cell_height) = self.renderer.cell_size();
-        let border = config::BORDER_PX.saturating_mul(2);
+        let border = self.renderer.border_px().saturating_mul(2);
         let window_width = self
             .terminal
             .cols()
@@ -223,12 +280,15 @@ impl ApplicationHandler<UiEvent> for VextermApp {
             .rows()
             .saturating_mul(cell_height)
             .saturating_add(border);
+        // Request a logical size so winit scales the initial window on HiDPI
+        // outputs. The renderer is scaled to the created window's factor
+        // below, keeping the requested cols x rows grid.
         let attributes = Window::default_attributes()
             .with_title(self.terminal.title().to_owned())
-            .with_inner_size(PhysicalSize::new(window_width as u32, window_height as u32))
-            .with_min_inner_size(PhysicalSize::new(
-                (2 * cell_width + 2 * config::BORDER_PX) as u32,
-                (2 * cell_height + 2 * config::BORDER_PX) as u32,
+            .with_inner_size(LogicalSize::new(window_width as f64, window_height as f64))
+            .with_min_inner_size(LogicalSize::new(
+                (2 * cell_width + border) as f64,
+                (2 * cell_height + border) as f64,
             ));
         let attributes = apply_window_options(attributes, &self.window_options);
         let window = match event_loop.create_window(attributes) {
@@ -239,6 +299,18 @@ impl ApplicationHandler<UiEvent> for VextermApp {
                 return;
             }
         };
+        let scale = window.scale_factor();
+        if let Err(error) = self.renderer.set_scale(scale) {
+            eprintln!("vexterm: could not apply window scale factor {scale}: {error}");
+        }
+        // Snapped glyph cell metrics at fractional scales can be a pixel
+        // larger than `logical_size * scale`; request the exact physical
+        // size for the initial grid so the terminal keeps its cols x rows.
+        let desired = self.desired_window_size();
+        let current = window.inner_size();
+        if current.width != 0 && current.height != 0 && current != desired {
+            let _ = window.request_inner_size(desired);
+        }
         let bg = self.renderer.frame_background();
         Self::set_x11_background(&window, (bg.r, bg.g, bg.b));
         let mut surface = match Surface::new(&self.context, window.clone()) {
@@ -308,6 +380,30 @@ impl ApplicationHandler<UiEvent> for VextermApp {
                 }
                 self.draw();
             }
+            WindowEvent::ScaleFactorChanged {
+                scale_factor,
+                mut inner_size_writer,
+            } => {
+                match self.renderer.set_scale(scale_factor) {
+                    Ok(true) => {
+                        // Fonts and border were re-rasterized at the new
+                        // physical scale. Ask winit for the exact physical
+                        // size that preserves the current grid instead of
+                        // letting snapped fractional cell metrics reflow it.
+                        let desired = self.desired_window_size();
+                        let _ = inner_size_writer.request_inner_size(desired);
+                        self.renderer.force_full_damage();
+                        self.selection = None;
+                        self.selection_dragging = false;
+                        self.autoscroll_direction = None;
+                        self.request_redraw();
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        eprintln!("vexterm: could not apply scale factor {scale_factor}: {error}");
+                    }
+                }
+            }
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
             }
@@ -327,7 +423,7 @@ impl ApplicationHandler<UiEvent> for VextermApp {
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_position = (position.x, position.y);
                 if self.selection_dragging {
-                    let top = config::BORDER_PX as f64;
+                    let top = self.renderer.border_px() as f64;
                     let bottom =
                         top + self.terminal.rows() as f64 * self.renderer.cell_size().1 as f64;
                     self.autoscroll_direction = if position.y < top {
@@ -346,7 +442,7 @@ impl ApplicationHandler<UiEvent> for VextermApp {
             }
             WindowEvent::CursorLeft { .. } => {
                 if self.selection_dragging {
-                    let top = config::BORDER_PX as f64;
+                    let top = self.renderer.border_px() as f64;
                     let bottom =
                         top + self.terminal.rows() as f64 * self.renderer.cell_size().1 as f64;
                     let edge = self.renderer.cell_size().1 as f64;
@@ -366,26 +462,13 @@ impl ApplicationHandler<UiEvent> for VextermApp {
             WindowEvent::MouseWheel { delta, .. } => self.mouse_wheel(delta),
             WindowEvent::Ime(Ime::Preedit(mut text, _)) => {
                 const MAX_IME_PREEDIT_BYTES: usize = 4 * 1024;
-                if text.len() > MAX_IME_PREEDIT_BYTES {
-                    let mut end = MAX_IME_PREEDIT_BYTES;
-                    // FIX (hardening): saturating step, consistent with paste.
-                    while !text.is_char_boundary(end) {
-                        end = end.saturating_sub(1);
-                    }
-                    text.truncate(end);
-                }
+                clamp_utf8_prefix(&mut text, MAX_IME_PREEDIT_BYTES);
                 self.ime_preedit = if text.is_empty() { None } else { Some(text) };
                 self.request_redraw();
             }
             WindowEvent::Ime(Ime::Commit(mut text)) => {
                 self.ime_preedit = None;
-                if text.len() > config::MAX_PASTE_BYTES {
-                    let mut end = config::MAX_PASTE_BYTES;
-                    while !text.is_char_boundary(end) {
-                        end = end.saturating_sub(1);
-                    }
-                    text.truncate(end);
-                }
+                clamp_utf8_prefix(&mut text, config::MAX_PASTE_BYTES);
                 self.terminal.scroll_to_bottom();
                 self.write_child(text.into_bytes());
                 self.request_redraw();

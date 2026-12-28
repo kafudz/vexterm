@@ -584,6 +584,16 @@ pub(super) fn normalize_font_size(requested: f32) -> Option<f32> {
     }
 }
 
+/// Validates a window scale factor. Non-finite or absurd values fall back
+/// to ignoring the update rather than producing unbounded glyph sizes.
+pub(super) fn normalize_scale(requested: f64) -> Option<f64> {
+    if requested.is_finite() && requested > 0.0 {
+        Some(requested.clamp(0.25, 8.0))
+    } else {
+        None
+    }
+}
+
 /// Nudges `size` so the primary font's advance width becomes a whole number
 /// of pixels (e.g. JetBrains Mono at 14 px: 8.4 -> 8.0). Fractional advances
 /// otherwise leave uneven gaps or clipped glyphs, so some sizes looked

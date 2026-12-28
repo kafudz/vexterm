@@ -304,10 +304,14 @@ pub struct Renderer {
     color_glyph_cache_bytes: usize,
     color_shaped_cache: ShapedCache,
     color_shaped_cache_order: VecDeque<String>,
-    /// Requested size (what Ctrl +/- steps through).
+    /// Requested logical size (what Ctrl +/- steps through).
     font_size: f32,
-    /// Size actually rasterized: `font_size` nudged so the cell advance is a
-    /// whole number of pixels, keeping every size equally crisp.
+    /// Logical-to-physical scale factor from the window (HiDPI / fractional
+    /// scaling). Fonts and the frame border are rasterized at
+    /// `font_size * scale` / `BORDER_PX * scale` physical pixels.
+    scale: f64,
+    /// Size actually rasterized: `font_size * scale` nudged so the cell
+    /// advance is a whole number of pixels, keeping every size equally crisp.
     raster_size: f32,
     cell_width: usize,
     cell_height: usize,
@@ -419,6 +423,7 @@ impl Renderer {
             color_shaped_cache: HashMap::with_capacity(MAX_COLOR_SHAPED_CACHE_ENTRIES),
             color_shaped_cache_order: VecDeque::with_capacity(MAX_COLOR_SHAPED_CACHE_ENTRIES),
             font_size: config::FONT_SIZE,
+            scale: 1.0,
             raster_size,
             cell_width,
             cell_height,
@@ -465,6 +470,15 @@ impl Renderer {
     pub fn font_size(&self) -> f32 {
         self.font_size
     }
+    pub fn scale(&self) -> f64 {
+        self.scale
+    }
+    /// Physical-pixel border around the grid, scaled with the display DPI.
+    pub fn border_px(&self) -> usize {
+        (config::BORDER_PX as f64 * self.scale)
+            .round()
+            .clamp(1.0, 1024.0) as usize
+    }
 
     pub fn set_font_size(
         &mut self,
@@ -476,19 +490,49 @@ impl Renderer {
         if (size - self.font_size).abs() < f32::EPSILON {
             return Ok(false);
         }
-
-        let paths: Vec<PathBuf> = self.fonts.iter().map(|face| face.path.clone()).collect();
-        let (fonts, cell_width, cell_height, baseline_offset) = load_fonts(&paths, size)?;
-
-        self.raster_size = fonts
-            .first()
-            .map_or(size, |primary| snapped_raster_size(&primary.font, size));
-        self.fonts = fonts;
+        self.reload_fonts(size)?;
         self.font_size = size;
+        Ok(true)
+    }
+
+    /// Updates the HiDPI/fractional scale factor, re-rasterizing the font
+    /// set and border. The logical font size is preserved, so a scale change
+    /// keeps the same grid and window layout while rendering sharper, larger
+    /// physical cells.
+    pub fn set_scale(
+        &mut self,
+        requested: f64,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        let Some(scale) = normalize_scale(requested) else {
+            return Ok(false);
+        };
+        if (scale - self.scale).abs() < 1e-4 {
+            return Ok(false);
+        }
+        let previous = self.scale;
+        self.scale = scale;
+        if let Err(error) = self.reload_fonts(self.font_size) {
+            self.scale = previous;
+            return Err(error);
+        }
+        Ok(true)
+    }
+
+    fn reload_fonts(
+        &mut self,
+        logical_size: f32,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let raster_request = logical_size * self.scale as f32;
+        let paths: Vec<PathBuf> = self.fonts.iter().map(|face| face.path.clone()).collect();
+        let (fonts, cell_width, cell_height, baseline_offset) = load_fonts(&paths, raster_request)?;
+        self.raster_size = fonts.first().map_or(raster_request, |primary| {
+            snapped_raster_size(&primary.font, raster_request)
+        });
+        self.fonts = fonts;
         self.cell_width = cell_width;
         self.cell_height = cell_height;
         self.baseline_offset = baseline_offset;
-
+        self.force_full_damage();
         self.glyph_cache.clear();
         self.glyph_cache_order.clear();
         self.glyph_cache_bytes = 0;
@@ -508,8 +552,7 @@ impl Renderer {
         self.color_glyph_cache_bytes = 0;
         self.color_shaped_cache.clear();
         self.color_shaped_cache_order.clear();
-
-        Ok(true)
+        Ok(())
     }
 
     #[cfg(feature = "renderer-profile")]

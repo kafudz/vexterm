@@ -838,3 +838,42 @@ fn terminfo_input_capabilities_match_app_key_encoding() {
         b"\x1b[Z"
     );
 }
+
+#[test]
+fn desired_window_size_preserves_grid_and_scales_with_renderer() {
+    // Scale 1: 80x24 grid, cells 10x20, total border 30 (border_px 15).
+    let size = desired_window_size_for(80, 24, 10, 20, 30);
+    assert_eq!(size, PhysicalSize::new(830, 510));
+    // A HiDPI scale change keeps the grid but doubles the cell metrics and
+    // border, so the requested physical window size doubles too.
+    let scaled = desired_window_size_for(80, 24, 20, 40, 60);
+    assert_eq!(scaled, PhysicalSize::new(1660, 1020));
+    // Saturating guards: degenerate metrics never panic.
+    assert_eq!(
+        desired_window_size_for(usize::MAX, usize::MAX, usize::MAX, usize::MAX, usize::MAX),
+        PhysicalSize::new(u32::MAX, u32::MAX)
+    );
+}
+
+#[test]
+fn clamp_utf8_prefix_truncates_at_char_boundary() {
+    // 2-byte chars: 4096 bytes = 2048 chars; a 5000-byte string clamps.
+    let mut text = "é".repeat(2500);
+    assert_eq!(text.len(), 5000);
+    clamp_utf8_prefix(&mut text, 4096);
+    assert_eq!(text.len(), 4096);
+    assert!(text.is_char_boundary(text.len()));
+    // Already within the limit is untouched.
+    let mut small = "hello".to_owned();
+    clamp_utf8_prefix(&mut small, 4096);
+    assert_eq!(small, "hello");
+}
+
+#[test]
+fn pty_pixel_size_follows_cell_metrics_at_the_current_scale() {
+    // Scale 1: 80x24 grid, cells 10x20.
+    assert_eq!(pty_pixel_size_for(80, 24, 10, 20), (800, 480));
+    // A HiDPI scale change keeps the grid but doubles the cell metrics,
+    // so the PTY pixel dimensions double.
+    assert_eq!(pty_pixel_size_for(80, 24, 20, 40), (1600, 960));
+}

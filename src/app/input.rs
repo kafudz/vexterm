@@ -256,8 +256,9 @@ impl VextermApp {
 
     pub(super) fn mouse_cell(&self) -> (usize, usize) {
         let (cell_width, cell_height) = self.renderer.cell_size();
-        let x = (self.cursor_position.0 - config::BORDER_PX as f64).max(0.0);
-        let y = (self.cursor_position.1 - config::BORDER_PX as f64).max(0.0);
+        let border = self.renderer.border_px() as f64;
+        let x = (self.cursor_position.0 - border).max(0.0);
+        let y = (self.cursor_position.1 - border).max(0.0);
         let col = (x / cell_width.max(1) as f64).floor() as usize;
         let row = (y / cell_height.max(1) as f64).floor() as usize;
         (

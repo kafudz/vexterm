@@ -74,6 +74,20 @@ See [docs/terminal-compatibility.md](docs/terminal-compatibility.md) for the
 reproducible commands, recorded results, supported sequences, and the explicit
 list of unsupported/ignored sequence families.
 
+## Linux desktop compatibility
+
+`scripts/desktop_compat.py` drives the built binary in isolated X11 (Xvfb
+with openbox/fluxbox/i3/icewm/rwm) and Wayland (headless Sway, labwc, cage)
+sessions and records pass/fail/skip/n-a results for window basics, focus,
+resize/minimize where supported, HiDPI/fractional scale, suspend/resume,
+output hotplug/reconnect, clipboard ownership/selection, keyboard layouts,
+and OSC 52 policies.
+
+See [docs/linux-desktop-compatibility.md](docs/linux-desktop-compatibility.md)
+for the reproduction commands, tool versions, and the recorded matrix,
+including explicit N/A rows for hardware and compositor capabilities that
+could not be exercised on this host.
+
 ## Packaging
 
 - `packaging/local/PKGBUILD` builds `vexterm` from the current source tree
