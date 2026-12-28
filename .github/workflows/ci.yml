@@ -54,7 +54,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: sudo apt-get update && sudo apt-get install -y xvfb xdotool x11-utils fonts-dejavu-core
+      - run: sudo apt-get update && sudo apt-get install -y xvfb xdotool x11-utils fonts-dejavu-core libxkbcommon0 libxkbcommon-x11-0 libx11-6 libxcb1 libwayland-client0
       - run: cargo build --locked
       - run: python3 scripts/desktop_compat.py --only x11-core
 
@@ -70,8 +70,11 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz
-      - run: cargo fuzz run parser -- -max_total_time=30 -max_len=4096
-      - run: cargo fuzz run chunking -- -max_total_time=20 -max_len=4096
+      # Pin the gnu target: cargo-fuzz otherwise picks the nightly
+      # toolchain's default musl target, whose static libc is
+      # incompatible with the address sanitizer.
+      - run: cargo fuzz run parser --target x86_64-unknown-linux-gnu -- -max_total_time=30 -max_len=4096
+      - run: cargo fuzz run chunking --target x86_64-unknown-linux-gnu -- -max_total_time=20 -max_len=4096
 
   bench:
     runs-on: ubuntu-latest
