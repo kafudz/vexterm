@@ -460,8 +460,13 @@ class Harness:
         zdot.mkdir(parents=True, exist_ok=True)
         env = self.env(home, {"ZDOTDIR": str(zdot)})
         module_path = zsh_module_override(zsh, env)
+        # skip_global_compinit stops Ubuntu/Debian's /etc/zsh/zshrc from
+        # running compinit, which otherwise prompts about insecure fpath
+        # directories and blocks the test before our prompt appears.
+        zshenv = "skip_global_compinit=1\n"
         if module_path:
-            (zdot / ".zshenv").write_text(f"module_path=({shlex.quote(module_path)})\n")
+            zshenv += f"module_path=({shlex.quote(module_path)})\n"
+        (zdot / ".zshenv").write_text(zshenv)
         (zdot / ".zshrc").write_text("PROMPT='vexterm-zsh> '\nunsetopt beep\n")
         session = Session([zsh, "-i"], env, work)
         try:

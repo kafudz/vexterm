@@ -67,7 +67,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
-      - uses: taiki-e/install-action@cargo-fuzz
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
       - run: cargo fuzz run parser -- -max_total_time=30 -max_len=4096
       - run: cargo fuzz run chunking -- -max_total_time=20 -max_len=4096
 

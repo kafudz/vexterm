@@ -3222,7 +3222,15 @@ def main(argv=None):
             file=sys.stderr,
         )
         return 2
-    base = Path(tempfile.mkdtemp(prefix="vexterm-desktop-", dir="/tmp/opencode"))
+    # Prefer the shared scratch dir when it exists (local runs); fall back
+    # to the system temp dir so CI (no /tmp/opencode) works too.
+    scratch = Path("/tmp/opencode")
+    base = Path(
+        tempfile.mkdtemp(
+            prefix="vexterm-desktop-",
+            dir=str(scratch) if scratch.is_dir() else None,
+        )
+    )
     results = []
     metadata = None
     interrupted = False
