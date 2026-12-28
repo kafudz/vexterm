@@ -52,7 +52,7 @@ Environment for this report (2026-12-28):
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Rust library + integration tests | `cargo test --locked` | 274 passed, 0 failed, 3 ignored (display/bench gates) |
+| Rust library + integration tests | `cargo test --locked` | 307 passed with `--include-ignored` under xvfb (306 plain), 0 failed (display/bench gates) |
 | Full suite incl. display-gated PTY test | `xvfb-run -a cargo test --locked -- --include-ignored --skip throughput` | 275 passed, 0 failed, 2 throughput tests filtered |
 | VT sequence matrices | `cargo test --locked --test vt_conformance` | 20 passed |
 | terminfo source validation | `cargo test --locked --test terminfo` | 3 passed |

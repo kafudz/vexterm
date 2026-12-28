@@ -688,9 +688,14 @@ impl Terminal {
         let cols = self.cols;
         let origin_mode = self.modes.origin_mode;
         let screen = self.screen_mut();
-        let min_row = if origin_mode { screen.scroll_top } else { 0 };
-        let max_row = if origin_mode {
-            screen.scroll_bottom
+        // xterm: moving up stops at the top margin unless the cursor starts
+        // above it; moving down stops at the bottom margin unless it starts
+        // below it. Origin mode always confines the cursor to the region.
+        let (top, bottom) = (screen.scroll_top, screen.scroll_bottom);
+        let cur = screen.row;
+        let min_row = if origin_mode || cur >= top { top } else { 0 };
+        let max_row = if origin_mode || cur <= bottom {
+            bottom
         } else {
             rows - 1
         };

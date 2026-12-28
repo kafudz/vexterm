@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: CUU/CUD/CNL/CPL now stop at the scroll margins like xterm (found by differential fuzzing against tmux; regression test `vertical_cursor_moves_stop_at_scroll_margins`).
+- Added: `scripts/differential_fuzz.py` and `examples/screendump_cursor.rs`.
+
 ## How to read the version history
 
 This repository's imported history begins at a tree whose embedded
