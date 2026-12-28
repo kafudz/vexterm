@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.9 (tag `v0.3.9`)
 
 - Added a persistent TOML configuration system (`src/config_file.rs`,
   `docs/configuration.md`): validated loading of `~/.config/vexterm/config.toml`
