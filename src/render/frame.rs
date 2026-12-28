@@ -339,7 +339,11 @@ impl Renderer {
             self.profile.frames = self.profile.frames.saturating_add(1);
             self.profile.render_ns_total = self.profile.render_ns_total.saturating_add(elapsed_ns);
             self.profile.render_ns_max = self.profile.render_ns_max.max(elapsed_ns);
-            if self.profile.frames % PROFILE_REPORT_INTERVAL_FRAMES == 0 {
+            if self
+                .profile
+                .frames
+                .is_multiple_of(PROFILE_REPORT_INTERVAL_FRAMES)
+            {
                 self.report_renderer_profile("interval");
             }
         }

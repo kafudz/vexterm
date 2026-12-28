@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- Added a persistent TOML configuration system (`src/config_file.rs`,
+  `docs/configuration.md`): validated loading of `~/.config/vexterm/config.toml`
+  (shell, scrollback, cursor style/blink, font family/size/bold, window size,
+  default colors, copy-on-select, confirm-close), permission hardening
+  (owner-only, not group/world-writable), schema-version migration gate,
+  and runtime reload of safe settings via mtime polling. Environment
+  variables and CLI flags keep precedence.
+- Added searchable scrollback: `Ctrl+Shift+F` searches history+screen
+  (case-insensitive, cell-accurate), highlights matches via the selection
+  rendering, `Enter`/`F3` cycles with wraparound, `Esc` restores the prior
+  selection. Terminal core gains `search`/`reveal_line` APIs.
+- Renderer instrumentation: `renderer-profile` now breaks frame time into
+  shaping vs rasterization sub-timers; app update (parser) time is
+  measurable under `VEXTERM_PROFILE`; glyph cache eviction is CLOCK
+  second-chance; added render throughput benchmark and max-font/max-scale
+  render tests.
+- Fixed `StartupWMClass` in `vexterm.desktop` to match the actual WM_CLASS
+  (`VexDesktop`).
+
 ## 0.3.8 (tag `v0.3.8`)
 
 - Fixed: CUU/CUD/CNL/CPL now stop at the scroll margins like xterm (found by differential fuzzing against tmux; regression test `vertical_cursor_moves_stop_at_scroll_margins`).

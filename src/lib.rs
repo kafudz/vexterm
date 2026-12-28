@@ -9,6 +9,7 @@
 
 pub mod app;
 pub mod config;
+pub mod config_file;
 pub mod parser;
 pub mod pty;
 pub mod render;

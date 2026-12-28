@@ -109,6 +109,16 @@ dependency advisories, with reproduction commands (`tests/security.rs`,
   and tags that release commit and pushes branch and tag atomically.
   Pushing the tag triggers the GitHub workflow that attaches Arch packages.
 
+## Configuration
+
+Optional persistent configuration at `~/.config/vexterm/config.toml`
+(shell, scrollback, cursor, font, window size, colors, behavior), validated
+before use, reloadable at runtime for safe settings, with `VEXTERM_*`
+environment variables and CLI flags still taking precedence. Scrollback
+search is `Ctrl+Shift+F`. See [docs/configuration.md](docs/configuration.md)
+for all settings and [docs/production-roadmap.md](docs/production-roadmap.md)
+for the roadmap status (tabs/splits are the next architectural step).
+
 ## License
 
 MIT — see `LICENSE` (upstream `st` notice retained).

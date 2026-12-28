@@ -69,6 +69,10 @@ impl VextermApp {
                         self.paste_primary();
                         return;
                     }
+                    Key::Character(text) if text.as_str().eq_ignore_ascii_case("f") => {
+                        self.toggle_search();
+                        return;
+                    }
                     _ => {}
                 }
             }
@@ -95,6 +99,13 @@ impl VextermApp {
                 self.paste_primary();
                 return;
             }
+        }
+
+        // Scrollback search consumes keys while active (typing edits the
+        // query instead of reaching the child).
+        if self.search_active {
+            self.search_key(&event);
+            return;
         }
 
         if self.modifiers.shift_key() {
@@ -211,6 +222,9 @@ impl VextermApp {
         self.selection_dragging = false;
         self.autoscroll_direction = None;
         self.copy_selection_to_primary();
+        if self.behavior_copy_on_select() {
+            self.copy_selection_to_clipboard();
+        }
         self.request_redraw();
     }
 
@@ -799,4 +813,163 @@ pub(super) fn key_bytes_for(
         bytes.insert(0, 0x1b);
     }
     Some(bytes)
+}
+
+impl VextermApp {
+    /// Ctrl+Shift+F: enter search mode (saving the current selection).
+    /// Toggling again keeps the highlighted match as a normal selection.
+    pub(super) fn toggle_search(&mut self) {
+        if self.search_active {
+            self.exit_search(false);
+        } else {
+            self.saved_selection = (
+                self.selection,
+                self.selection_anchor,
+                self.selection_active,
+                self.selection_mode,
+            );
+            self.search_active = true;
+            self.search_query.clear();
+            self.search_matches.clear();
+            self.search_current = None;
+            self.update_search_status();
+            self.request_redraw();
+        }
+    }
+
+    fn exit_search(&mut self, restore_selection: bool) {
+        self.search_active = false;
+        if restore_selection {
+            let (selection, anchor, active, mode) = self.saved_selection;
+            self.selection = selection;
+            self.selection_anchor = anchor;
+            self.selection_active = active;
+            self.selection_mode = mode;
+        }
+        self.search_query.clear();
+        self.search_matches.clear();
+        self.search_current = None;
+        self.search_status.clear();
+        self.request_redraw();
+    }
+
+    fn search_key(&mut self, event: &KeyEvent) {
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                self.exit_search(true);
+                return;
+            }
+            Key::Named(NamedKey::Enter) => {
+                self.search_step(true);
+                return;
+            }
+            Key::Named(NamedKey::F3) => {
+                self.search_step(!self.modifiers.shift_key());
+                return;
+            }
+            Key::Named(NamedKey::Backspace) => {
+                self.search_query.pop();
+                self.refresh_search();
+                return;
+            }
+            Key::Character(text)
+                if self.modifiers.control_key() && text.as_str().eq_ignore_ascii_case("c") =>
+            {
+                self.exit_search(true);
+                return;
+            }
+            Key::Character(text)
+                if !self.modifiers.control_key()
+                    && !self.modifiers.alt_key()
+                    && !self.modifiers.super_key() =>
+            {
+                for ch in text.chars() {
+                    if !ch.is_control() {
+                        self.search_query.push(ch);
+                    }
+                }
+                self.refresh_search();
+            }
+            _ => {}
+        }
+        self.request_redraw();
+    }
+
+    fn refresh_search(&mut self) {
+        self.search_matches = if self.search_query.is_empty() {
+            Vec::new()
+        } else {
+            self.terminal.search(&self.search_query)
+        };
+        self.search_current = if self.search_matches.is_empty() {
+            None
+        } else {
+            Some(0)
+        };
+        self.highlight_search_match();
+    }
+
+    fn search_step(&mut self, forward: bool) {
+        self.search_current =
+            search_step_index(self.search_current, self.search_matches.len(), forward);
+        self.highlight_search_match();
+        self.request_redraw();
+    }
+
+    fn highlight_search_match(&mut self) {
+        if let Some(index) = self.search_current {
+            if let Some(found) = self.search_matches.get(index).copied() {
+                let row = self.terminal.reveal_line(found.line);
+                let row_usize = row.max(0) as usize;
+                let last_col = (found.col + found.len.saturating_sub(1))
+                    .min(self.terminal.cols().saturating_sub(1));
+                self.selection_mode = SelectionMode::Character;
+                self.selection_anchor = (found.col, row);
+                self.selection_active = (last_col, row);
+                self.selection = Some(Selection::new(
+                    (found.col, row_usize),
+                    (last_col, row_usize),
+                ));
+            }
+        }
+        self.update_search_status();
+    }
+
+    fn update_search_status(&mut self) {
+        self.search_status = if self.search_matches.is_empty() {
+            format!("Search: {} (no matches)", self.search_query)
+        } else {
+            format!(
+                "Search: {} ({}/{})",
+                self.search_query,
+                self.search_current.map_or(0, |i| i + 1),
+                self.search_matches.len()
+            )
+        };
+    }
+}
+
+/// Cycles a search-match index with wraparound. Pure so the navigation
+/// semantics are unit-testable without a window.
+pub(super) fn search_step_index(
+    current: Option<usize>,
+    len: usize,
+    forward: bool,
+) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    // No current match yet: forward lands on the first match, backward
+    // on the last.
+    let Some(current) = current else {
+        return Some(if forward { 0 } else { len - 1 });
+    };
+    let current = current.min(len - 1);
+    Some(if forward {
+        (current + 1) % len
+    } else if current == 0 {
+        len - 1
+    } else {
+        current - 1
+    })
 }

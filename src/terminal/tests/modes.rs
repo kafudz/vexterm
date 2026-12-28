@@ -709,3 +709,46 @@ fn sixel_decoder_rejects_oversized_and_malformed_payloads() {
     assert!(decode_sixel(b"#1;2;100;0;0!-5~").is_some());
     assert!(decode_sixel(b"\"1;1;1;1").is_none());
 }
+
+#[test]
+fn search_finds_matches_in_scrollback_and_screen() {
+    let mut term = Terminal::new(20, 3);
+    let mut parser = crate::parser::VtParser::new();
+    parser.advance(
+        &mut term,
+        b"Hello world\r\nsecond HELLO line\r\nsay hello again\r\n",
+    );
+    let matches = term.search("hello");
+    assert_eq!(matches.len(), 3, "matches: {matches:?}");
+    assert!(matches.iter().all(|m| m.len == 5));
+    assert!(matches.windows(2).all(|w| w[0].line < w[1].line));
+    // No match / empty query.
+    assert!(term.search("").is_empty());
+    assert!(term.search("not-present").is_empty());
+    // Reveal moves the viewport so the oldest match is visible and its
+    // viewport row matches where the selection would be drawn.
+    let row = term.reveal_line(matches[0].line);
+    assert!((0..term.rows() as isize).contains(&row), "row {row}");
+    assert_eq!(term.viewport_row_of_line(matches[0].line), row);
+    // Combining marks are part of their cell: searching the composed
+    // query finds the cluster at its base cell.
+    parser.advance(&mut term, b"cafe\xcc\x81 done");
+    let cluster = term.search("e\u{0301} d");
+    assert_eq!(cluster.len(), 1, "cluster matches: {cluster:?}");
+}
+
+#[test]
+fn history_line_limit_trims_oldest_lines() {
+    let mut term = Terminal::new(10, 2);
+    term.set_history_line_limit(3);
+    let mut parser = crate::parser::VtParser::new();
+    for i in 0..10 {
+        parser.advance(&mut term, format!("line{i}\r\n").as_bytes());
+    }
+    assert!(
+        term.history.len() <= 3,
+        "history lines: {}",
+        term.history.len()
+    );
+    assert_eq!(term.history_line_limit(), 3);
+}

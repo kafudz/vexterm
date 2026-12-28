@@ -261,6 +261,60 @@ impl VextermApp {
             }
         }
     }
+    pub(super) fn poll_config_reload(&mut self) {
+        let Some(loaded) = &self.loaded_config else {
+            return;
+        };
+        let path = loaded.path.clone();
+        let old_modified = loaded.modified;
+        let new_modified = std::fs::metadata(&path)
+            .and_then(|metadata| metadata.modified())
+            .ok();
+        if new_modified == old_modified {
+            return;
+        }
+        match crate::config_file::load_from(&path) {
+            Ok(new_loaded) => {
+                let config = new_loaded.config.clone();
+                self.apply_runtime_config(&config);
+                self.loaded_config = Some(new_loaded);
+                eprintln!("vexterm: configuration reloaded from {}", path.display());
+                self.alert_title("vexterm: configuration reloaded".to_owned());
+            }
+            Err(error) => {
+                eprintln!("vexterm: config reload rejected ({error}); keeping previous");
+                self.alert_title("vexterm: invalid config, keeping previous".to_owned());
+            }
+        }
+    }
+
+    /// Applies the runtime-safe subset of a configuration (everything
+    /// except font family/bold, shell, and initial window size).
+    pub(super) fn apply_runtime_config(&mut self, cfg: &crate::config_file::VextermConfig) {
+        if (cfg.font.size - self.renderer.font_size()).abs() > f32::EPSILON {
+            if let Err(error) = self.renderer.set_font_size(cfg.font.size) {
+                eprintln!(
+                    "vexterm: could not apply config font size {}: {error}",
+                    cfg.font.size
+                );
+            }
+        }
+        let fg = cfg
+            .foreground_rgb()
+            .unwrap_or_else(|| self.terminal.default_fg());
+        let bg = cfg
+            .background_rgb()
+            .unwrap_or_else(|| self.terminal.default_bg());
+        self.terminal.set_default_colors(fg, bg);
+        self.terminal.set_cursor_defaults(
+            cursor_shape_from_name(&cfg.terminal.cursor_style),
+            cfg.terminal.cursor_blink,
+        );
+        self.terminal
+            .set_history_line_limit(cfg.terminal.scrollback);
+        self.renderer.force_full_damage();
+        self.request_redraw();
+    }
 }
 
 impl ApplicationHandler<UiEvent> for VextermApp {
@@ -349,6 +403,17 @@ impl ApplicationHandler<UiEvent> for VextermApp {
         }
         match event {
             WindowEvent::CloseRequested => {
+                if self.behavior_confirm_close() {
+                    let now = Instant::now();
+                    let armed = self
+                        .close_armed_at
+                        .is_some_and(|at| now.duration_since(at) <= Duration::from_secs(3));
+                    if !armed {
+                        self.close_armed_at = Some(now);
+                        self.alert_title("vexterm: press close again within 3s to quit".to_owned());
+                        return;
+                    }
+                }
                 self.pty.terminate();
                 event_loop.exit();
             }
@@ -531,6 +596,7 @@ impl ApplicationHandler<UiEvent> for VextermApp {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UiEvent) {
         match event {
             UiEvent::PtyOutputReady => {
+                let update_started = self.profile_enabled.then(Instant::now);
                 for bytes in self.pty.take_output() {
                     // A parser/terminal panic on malformed output must not
                     // kill the session: catch, report, and continue with
@@ -552,6 +618,20 @@ impl ApplicationHandler<UiEvent> for VextermApp {
                     self.process_window_requests();
                     self.flush_printer_output();
                 }
+                if let Some(started) = update_started {
+                    let elapsed_ns = started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+                    self.profile_batches = self.profile_batches.saturating_add(1);
+                    self.profile_update_ns = self.profile_update_ns.saturating_add(elapsed_ns);
+                    self.profile_update_max_ns = self.profile_update_max_ns.max(elapsed_ns);
+                    if self.profile_batches.is_multiple_of(600) {
+                        eprintln!(
+                            "vexterm profile update: batches={}, update_avg={}us, update_max={}us                              (renderer time: build with --features renderer-profile)",
+                            self.profile_batches,
+                            self.profile_update_ns / self.profile_batches / 1_000,
+                            self.profile_update_max_ns / 1_000
+                        );
+                    }
+                }
                 // Refresh the blink cache once per output batch, not per loop.
                 self.blink_text_present = self.terminal.has_visible_blinking_text();
                 let title = self.effective_title().to_owned();
@@ -572,6 +652,16 @@ impl ApplicationHandler<UiEvent> for VextermApp {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
+        // Runtime config reload: stat the config file at most once a
+        // second and apply only settings that are safe to change live
+        // (font size, cursor defaults, colors, scrollback, behavior);
+        // font family/bold/shell/window size require a restart.
+        if self.loaded_config.is_some()
+            && now.duration_since(self.last_config_poll) >= Duration::from_secs(1)
+        {
+            self.last_config_poll = now;
+            self.poll_config_reload();
+        }
         let mut next_wakeup: Option<Instant> = None;
 
         // Coalesced resize: apply the latest deferred size once per frame.
@@ -701,4 +791,13 @@ pub(super) fn focus_report(focused: bool) -> &'static [u8] {
 pub(super) fn window_char_report(with_decorations: bool, rows: usize, cols: usize) -> Vec<u8> {
     let code = if with_decorations { 9 } else { 8 };
     format!("\x1b[{code};{rows};{cols}t").into_bytes()
+}
+
+/// Maps a validated config cursor-style name to the terminal enum.
+pub fn cursor_shape_from_name(name: &str) -> CursorShape {
+    match name.to_ascii_lowercase().as_str() {
+        "underline" => CursorShape::Underline,
+        "bar" => CursorShape::Bar,
+        _ => CursorShape::Block,
+    }
 }

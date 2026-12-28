@@ -12,11 +12,13 @@ use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::config;
+use crate::config_file::LoadedConfig;
 use crate::parser::VtParser;
 use crate::pty::{PtySession, UiEvent};
 use crate::render::{RectSelection, Renderer};
 use crate::terminal::{
-    ClipboardRequest, ClipboardSelection, MouseTracking, Selection, Terminal, WindowRequest,
+    ClipboardRequest, ClipboardSelection, CursorShape, MouseTracking, SearchMatch, Selection,
+    Terminal, WindowRequest,
 };
 
 mod clipboard;
@@ -26,6 +28,7 @@ mod window;
 
 #[doc(hidden)]
 pub use input::parse_key_remaps;
+pub use window::cursor_shape_from_name;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SelectionMode {
@@ -156,6 +159,31 @@ pub struct VextermApp {
     // size before the zoom): if the deadline passes with the size unchanged,
     // the grid is re-synced to the current window size.
     zoom_resync: Option<(Instant, PhysicalSize<u32>)>,
+    /// Persistent configuration (file + load mtime) for behavior flags and
+    /// runtime reload of safe settings. None until main installs it.
+    loaded_config: Option<LoadedConfig>,
+    last_config_poll: Instant,
+    /// Scrollback search state (Ctrl+Shift+F).
+    search_active: bool,
+    search_query: String,
+    search_matches: Vec<SearchMatch>,
+    search_current: Option<usize>,
+    search_status: String,
+    saved_selection: (
+        Option<Selection>,
+        (usize, isize),
+        (usize, isize),
+        SelectionMode,
+    ),
+    /// confirm_close arming: first close request arms, second exits.
+    close_armed_at: Option<Instant>,
+    /// Update-time profiling (VEXTERM_PROFILE): parser advance time is
+    /// accumulated separately from renderer time so the two costs can be
+    /// told apart in logs.
+    profile_enabled: bool,
+    profile_batches: u64,
+    profile_update_ns: u64,
+    profile_update_max_ns: u64,
     /// Printer-file open failures are reported once until a flush succeeds
     /// again; a child flooding printer sequences against a broken path
     /// must not pace a syscall + log + title update per chunk.
@@ -217,6 +245,19 @@ impl VextermApp {
             blink_text_present: false,
             zoom_resync: None,
             printer_open_warned: false,
+            loaded_config: None,
+            last_config_poll: Instant::now(),
+            search_active: false,
+            search_query: String::new(),
+            search_matches: Vec::new(),
+            search_current: None,
+            search_status: String::new(),
+            saved_selection: (None, (0, 0), (0, 0), SelectionMode::Character),
+            close_armed_at: None,
+            profile_enabled: std::env::var_os("VEXTERM_PROFILE").is_some_and(|v| !v.is_empty()),
+            profile_batches: 0,
+            profile_update_ns: 0,
+            profile_update_max_ns: 0,
         }
     }
 
@@ -300,10 +341,31 @@ impl VextermApp {
     /// alerts are dropped here so the real title is restored.
     pub(super) fn effective_title(&mut self) -> &str {
         expire_title_alert(&mut self.title_alert);
+        if self.search_active {
+            return &self.search_status;
+        }
         match &self.title_alert {
             Some((alert, _)) => alert,
             None => self.terminal.title(),
         }
+    }
+
+    /// Installs the startup-loaded configuration (behavior flags +
+    /// runtime-reload baseline).
+    pub fn set_loaded_config(&mut self, loaded: LoadedConfig) {
+        self.loaded_config = Some(loaded);
+    }
+
+    pub(super) fn behavior_copy_on_select(&self) -> bool {
+        self.loaded_config
+            .as_ref()
+            .is_some_and(|loaded| loaded.config.behavior.copy_on_select)
+    }
+
+    pub(super) fn behavior_confirm_close(&self) -> bool {
+        self.loaded_config
+            .as_ref()
+            .is_some_and(|loaded| loaded.config.behavior.confirm_close)
     }
 
     /// Applies `-c/-n/-g/-w` before the window is created.

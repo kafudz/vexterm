@@ -1319,3 +1319,129 @@ fn renderer_scale_factor_preserves_logical_font_and_scales_cells_and_border() {
     assert_eq!(normalize_scale(1e9), Some(8.0));
     assert_eq!(normalize_scale(-1.0), None);
 }
+
+#[test]
+fn glyph_cache_clock_gives_touched_entries_a_second_chance() {
+    let Ok(mut renderer) = Renderer::new(None) else {
+        return;
+    };
+    renderer.glyph_cache.clear();
+    renderer.glyph_cache_order.clear();
+    renderer.glyph_cache_referenced.clear();
+    renderer.glyph_cache_bytes = 0;
+    let scalar = |i: u32| char::from_u32(0x10000 + i).expect("scalar");
+    for i in 0..MAX_GLYPH_CACHE_ENTRIES as u32 {
+        let key = GlyphCacheKey::Scalar(scalar(i));
+        renderer.glyph_cache.insert(
+            key,
+            GlyphBitmap {
+                xmin: 0,
+                ymin: 0,
+                advance_width: 0.0,
+                width: 0,
+                height: 0,
+                bitmap: Vec::new(),
+            },
+        );
+        renderer.glyph_cache_order.push_back(key);
+    }
+    // Touch the two oldest entries through the normal hit path.
+    let _ = renderer.glyph(scalar(0));
+    let _ = renderer.glyph(scalar(1));
+    // Inserting a new glyph at capacity must evict untouched entries,
+    // not the touched head of the queue (CLOCK second chance).
+    let _ = renderer.glyph(scalar(0x1_0000));
+    assert!(
+        renderer
+            .glyph_cache
+            .contains_key(&GlyphCacheKey::Scalar(scalar(0))),
+        "touched entry must survive the sweep"
+    );
+    assert!(
+        renderer
+            .glyph_cache
+            .contains_key(&GlyphCacheKey::Scalar(scalar(1))),
+        "touched entry must survive the sweep"
+    );
+    assert!(
+        !renderer
+            .glyph_cache
+            .contains_key(&GlyphCacheKey::Scalar(scalar(2))),
+        "oldest untouched entry must be evicted"
+    );
+    assert!(renderer.glyph_cache.len() <= MAX_GLYPH_CACHE_ENTRIES);
+}
+
+#[test]
+fn renders_at_max_font_size_and_max_scale() {
+    let Ok(mut renderer) = Renderer::new(None) else {
+        return;
+    };
+    assert!(renderer
+        .set_font_size(config::MAX_FONT_SIZE)
+        .expect("set size"));
+    assert!(renderer.set_scale(8.0).expect("set scale"));
+    let mut term = Terminal::new(10, 3);
+    let mut parser = crate::parser::VtParser::new();
+    parser.advance(
+        &mut term,
+        b"Big \xe4\xb8\x96\xe7\x95\x8c text\r\nsecond line",
+    );
+    let (cell_w, cell_h) = renderer.cell_size();
+    let border = renderer.border_px();
+    let (width, height) = (cell_w * 10 + border * 2, cell_h * 3 + border * 2);
+    let mut pixels = vec![0u32; width * height];
+    let damage = renderer.render(&term, &mut pixels, width, height, None, None, true);
+    assert!(damage.contains(&(0, height)), "damage: {damage:?}");
+    let bg = renderer.frame_background().packed();
+    assert!(
+        pixels.iter().any(|&px| px != bg),
+        "large-font frame must contain drawn glyphs"
+    );
+}
+
+/// Render throughput smoke benchmark (not run in the default pass):
+/// renders alternating full frames at a typical 80x24 size and reports
+/// frames/s. CI's bench job runs it in release mode.
+#[test]
+#[ignore = "render throughput benchmark; run with --ignored --nocapture"]
+fn render_throughput_smoke() {
+    use std::time::{Duration, Instant};
+    let Ok(mut renderer) = Renderer::new(None) else {
+        return;
+    };
+    let mut term = Terminal::new(80, 24);
+    let mut parser = crate::parser::VtParser::new();
+    parser.advance(
+        &mut term,
+        b"the quick brown fox jumps over the lazy dog 0123456789\r\n"
+            .repeat(24)
+            .as_slice(),
+    );
+    let (cell_w, cell_h) = renderer.cell_size();
+    let border = renderer.border_px();
+    let (width, height) = (cell_w * 80 + border * 2, cell_h * 24 + border * 2);
+    let mut pixels = vec![0u32; width * height];
+    let frames = 60;
+    let start = Instant::now();
+    for i in 0..frames {
+        // Alternate a cell each frame so row caches cannot skip all work.
+        let seq = format!(
+            "\x1b[{};{}H{}",
+            1 + (i % 24),
+            1 + (i % 80),
+            (b'a' + (i % 26) as u8) as char
+        );
+        parser.advance(&mut term, seq.as_bytes());
+        let _ = renderer.render(&term, &mut pixels, width, height, None, None, true);
+    }
+    let elapsed = start.elapsed();
+    eprintln!(
+        "render throughput: {frames} frames of 80x24 in {elapsed:?} ({:.0} fps)",
+        frames as f64 / elapsed.as_secs_f64()
+    );
+    assert!(
+        elapsed < Duration::from_secs(30),
+        "render throughput regression: {elapsed:?} for {frames} frames"
+    );
+}

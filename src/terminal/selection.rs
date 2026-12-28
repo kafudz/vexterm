@@ -255,3 +255,106 @@ pub(super) fn word_delimiters() -> &'static str {
             .unwrap_or_else(|| config::WORD_DELIMITERS.to_owned())
     })
 }
+
+/// One scrollback search hit: `line` is absolute (0 = oldest retained
+/// history line, then the visible rows), `col`/`len` are cell offsets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchMatch {
+    pub line: usize,
+    pub col: usize,
+    pub len: usize,
+}
+
+impl Terminal {
+    /// Number of addressable lines (history + visible rows).
+    pub fn total_lines(&self) -> usize {
+        if self.use_alternate {
+            self.rows
+        } else {
+            self.history.len() + self.rows
+        }
+    }
+
+    /// Case-insensitive substring search over scrollback + screen,
+    /// cell-accurate (combining marks count as part of their cell).
+    /// Matches are returned top-to-bottom, non-overlapping per line.
+    pub fn search(&self, query: &str) -> Vec<SearchMatch> {
+        let needle: Vec<char> = query.chars().flat_map(|c| c.to_lowercase()).collect();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        let mut matches = Vec::new();
+        let total = self.total_lines();
+        // Absolute line -> viewport-relative row for display_line_at.
+        let base = self.history.len() as isize - self.view_offset as isize;
+        for line in 0..total {
+            let relative = line as isize - base;
+            let Some(cells) = self.display_line_at(relative) else {
+                continue;
+            };
+            // Flatten to (lowercased char, cell index) pairs.
+            let mut stream: Vec<(char, usize)> = Vec::new();
+            for (col, cell) in cells.iter().enumerate() {
+                if cell.wide_dummy {
+                    continue;
+                }
+                for ch in std::iter::once(cell.ch).chain(cell.combining_marks().iter().copied()) {
+                    for lowered in ch.to_lowercase() {
+                        stream.push((lowered, col));
+                    }
+                }
+            }
+            if stream.len() < needle.len() {
+                continue;
+            }
+            let mut start = 0usize;
+            while start + needle.len() <= stream.len() {
+                if stream[start..start + needle.len()]
+                    .iter()
+                    .map(|(c, _)| *c)
+                    .eq(needle.iter().copied())
+                {
+                    let first_col = stream[start].1;
+                    let last_col = stream[start + needle.len() - 1].1;
+                    matches.push(SearchMatch {
+                        line,
+                        col: first_col,
+                        len: last_col + 1 - first_col,
+                    });
+                    start += needle.len();
+                } else {
+                    start += 1;
+                }
+            }
+        }
+        matches
+    }
+
+    /// Scrolls the viewport so the absolute `line` is visible (centered
+    /// when possible) and returns its viewport-relative row.
+    pub fn reveal_line(&mut self, line: usize) -> isize {
+        let total = self.total_lines();
+        if total == 0 {
+            return 0;
+        }
+        let line = line.min(total - 1);
+        if self.use_alternate {
+            return line as isize;
+        }
+        let history_len = self.history.len();
+        let center = (self.rows / 2) as isize;
+        let desired_top = (line as isize - center).clamp(0, history_len as isize) as usize;
+        self.view_offset = history_len - desired_top;
+        line as isize - desired_top as isize
+    }
+
+    /// Viewport-relative row of an absolute line at the current scroll
+    /// position.
+    pub fn viewport_row_of_line(&self, line: usize) -> isize {
+        if self.use_alternate {
+            return line as isize;
+        }
+        let base = self.history.len() as isize - self.view_offset as isize;
+        line as isize - base
+    }
+}

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use softbuffer::Context;
 use vexterm::app::{VextermApp, WindowOptions};
 use vexterm::config;
+use vexterm::config_file::{self, LoadedConfig};
 use vexterm::pty::{PtySession, UiEvent};
 use vexterm::render::Renderer;
 use vexterm::terminal::Terminal;
@@ -28,6 +29,9 @@ struct Options {
     embed: Option<u32>,
     io_file: Option<String>,
     allow_alt_screen: bool,
+    /// Whether `-g` carried an explicit size (config window dimensions
+    /// only apply when it did not).
+    size_explicit: bool,
 }
 
 impl Default for Options {
@@ -44,6 +48,7 @@ impl Default for Options {
             embed: None,
             io_file: None,
             allow_alt_screen: true,
+            size_explicit: false,
         }
     }
 }
@@ -74,22 +79,81 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         }
     };
 
-    // `-f` is resolved before the renderer loads its fonts.
-    let (font_path, font_size) = options
-        .font
-        .as_deref()
-        .map(apply_font_spec)
-        .unwrap_or((None, None));
+    // Persistent configuration: missing file = defaults; invalid or
+    // unsafe file = defaults plus a warning (never partially applied).
+    let config_path = config_file::config_path();
+    let loaded_config = match config_file::load_from(&config_path) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            eprintln!(
+                "vexterm: ignoring config {}: {error}",
+                config_path.display()
+            );
+            LoadedConfig {
+                path: config_path.clone(),
+                config: Default::default(),
+                modified: None,
+            }
+        }
+    };
+    let cfg = &loaded_config.config;
+
+    // Font resolution precedence: `-f` > VEXTERM_FONT (handled inside
+    // Renderer::new) > config font.family. Size: `-f` spec > config.
+    let (font_path, font_size) = match options.font.as_deref() {
+        Some(spec) => apply_font_spec(spec),
+        None if std::env::var_os("VEXTERM_FONT").is_none() => cfg
+            .font
+            .family
+            .as_deref()
+            .map(apply_font_spec)
+            .unwrap_or((None, None)),
+        None => (None, None),
+    };
     let mut renderer = Renderer::new(font_path.as_deref())?;
-    if let Some(size) = font_size {
-        if let Err(error) = renderer.set_font_size(size) {
-            eprintln!("vexterm: could not apply font size {size}: {error}");
+    let wanted_size = font_size.unwrap_or(cfg.font.size);
+    if (wanted_size - renderer.font_size()).abs() > f32::EPSILON {
+        if let Err(error) = renderer.set_font_size(wanted_size) {
+            eprintln!("vexterm: could not apply font size {wanted_size}: {error}");
+        }
+    }
+    if let Some(bold) = cfg.font.bold.as_deref() {
+        let (bold_path, _) = apply_font_spec(bold);
+        if let Some(bold_path) = bold_path {
+            if !renderer.set_bold_font(&bold_path) {
+                eprintln!(
+                    "vexterm: could not load configured bold font {}",
+                    bold_path.display()
+                );
+            }
         }
     }
 
-    let (program, args) = options.command.clone().unwrap_or_else(default_shell);
-    let cols = options.cols.clamp(2, config::MAX_COLS);
-    let rows = options.rows.clamp(2, config::MAX_ROWS);
+    // Shell precedence: -e/args > VEXTERM_SHELL > config > $SHELL > /bin/sh.
+    let (program, args) = options.command.clone().unwrap_or_else(|| {
+        let shell = shell_from_candidates(&[
+            std::env::var_os("VEXTERM_SHELL"),
+            cfg.terminal.shell.clone().map(OsString::from),
+            std::env::var_os("SHELL"),
+        ]);
+        (shell, Vec::new())
+    });
+    // Window pixel dimensions from config apply only without `-g` size.
+    let (mut cols, mut rows) = (options.cols, options.rows);
+    if !options.size_explicit {
+        let (cell_w, cell_h) = renderer.cell_size();
+        let border = config::BORDER_PX.saturating_mul(2);
+        if let Some(width) = cfg.window.width {
+            cols = ((width as usize).saturating_sub(border) / cell_w.max(1))
+                .clamp(2, config::MAX_COLS);
+        }
+        if let Some(height) = cfg.window.height {
+            rows = ((height as usize).saturating_sub(border) / cell_h.max(1))
+                .clamp(2, config::MAX_ROWS);
+        }
+    }
+    let cols = cols.clamp(2, config::MAX_COLS);
+    let rows = rows.clamp(2, config::MAX_ROWS);
 
     let io_log: Option<Box<dyn Write + Send>> = match options.io_file.as_deref() {
         None => None,
@@ -110,10 +174,23 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let pty = PtySession::spawn(program, args, cols, rows, proxy, io_log)?;
     let mut terminal = Terminal::new(cols, rows);
     terminal.set_allow_alt_screen(options.allow_alt_screen);
+    if let (Some(fg), Some(bg)) = (cfg.foreground_rgb(), cfg.background_rgb()) {
+        terminal.set_default_colors(fg, bg);
+    } else if let Some(fg) = cfg.foreground_rgb() {
+        terminal.set_default_colors(fg, terminal.default_bg());
+    } else if let Some(bg) = cfg.background_rgb() {
+        terminal.set_default_colors(terminal.default_fg(), bg);
+    }
+    terminal.set_cursor_defaults(
+        vexterm::app::cursor_shape_from_name(&cfg.terminal.cursor_style),
+        cfg.terminal.cursor_blink,
+    );
+    terminal.set_history_line_limit(cfg.terminal.scrollback);
     if let Some(title) = options.title.as_deref() {
         terminal.set_title(title);
     }
     let mut app = VextermApp::new(context, renderer, terminal, pty);
+    app.set_loaded_config(loaded_config);
     app.set_window_options(WindowOptions {
         class: options.class,
         name: options.name,
@@ -129,17 +206,18 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
 /// existing file. A relative value (e.g. `./sh` planted in the launch
 /// directory, or a bare name resolved through a hostile PATH) is never
 /// executed.
-fn shell_from_candidate(candidate: Option<OsString>) -> OsString {
-    candidate
-        .filter(|path| {
+/// Returns the first candidate that is an absolute path to an existing
+/// file, else the built-in default shell.
+fn shell_from_candidates(candidates: &[Option<OsString>]) -> OsString {
+    candidates
+        .iter()
+        .filter_map(|candidate| candidate.as_ref())
+        .find(|path| {
             let path = Path::new(path);
             path.is_absolute() && path.is_file()
         })
+        .cloned()
         .unwrap_or_else(|| OsString::from(config::DEFAULT_SHELL))
-}
-
-fn default_shell() -> (OsString, Vec<OsString>) {
-    (shell_from_candidate(std::env::var_os("SHELL")), Vec::new())
 }
 
 /// Absolute `fc-match` locations tried before giving up: resolving the
@@ -217,6 +295,7 @@ fn parse_args(args: Vec<OsString>) -> Result<Parsed, String> {
                             if let Some((cols, rows)) = geometry.size {
                                 options.cols = cols;
                                 options.rows = rows;
+                                options.size_explicit = true;
                             }
                             if geometry.position.is_some() {
                                 options.position = geometry.position;
@@ -418,25 +497,36 @@ mod tests {
     fn shell_candidate_must_be_an_absolute_existing_file() {
         let exe = std::env::current_exe().expect("current exe");
         assert_eq!(
-            shell_from_candidate(Some(exe.clone().into_os_string())),
+            shell_from_candidates(&[Some(exe.clone().into_os_string())]),
             exe.into_os_string()
         );
         // Relative and bare-name candidates are never executed.
         assert_eq!(
-            shell_from_candidate(Some(OsString::from("./sh"))),
+            shell_from_candidates(&[Some(OsString::from("./sh"))]),
             OsString::from(config::DEFAULT_SHELL)
         );
         assert_eq!(
-            shell_from_candidate(Some(OsString::from("sh"))),
+            shell_from_candidates(&[Some(OsString::from("sh"))]),
             OsString::from(config::DEFAULT_SHELL)
         );
         assert_eq!(
-            shell_from_candidate(Some(OsString::from("/nonexistent/vexterm-sh"))),
+            shell_from_candidates(&[Some(OsString::from("/nonexistent/vexterm-sh"))]),
             OsString::from(config::DEFAULT_SHELL)
         );
         assert_eq!(
-            shell_from_candidate(None),
+            shell_from_candidates(&[None]),
             OsString::from(config::DEFAULT_SHELL)
+        );
+        // Precedence: first valid candidate wins (env > config > $SHELL).
+        let exe = std::env::current_exe().expect("current exe");
+        let exe_os = exe.into_os_string();
+        assert_eq!(
+            shell_from_candidates(&[
+                Some(OsString::from("relative-sh")),
+                Some(exe_os.clone()),
+                Some(OsString::from("/bin/sh")),
+            ]),
+            exe_os
         );
     }
 

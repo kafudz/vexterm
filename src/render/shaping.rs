@@ -72,7 +72,15 @@ impl Renderer {
             let mut buffer = rustybuzz::UnicodeBuffer::new();
             buffer.push_str(text);
             buffer.guess_segment_properties();
+            #[cfg(feature = "renderer-profile")]
+            let shape_started = std::time::Instant::now();
             let shaped = rustybuzz::shape(&face, &[], buffer);
+            #[cfg(feature = "renderer-profile")]
+            {
+                self.profile.shaping_ns_total = self.profile.shaping_ns_total.saturating_add(
+                    shape_started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64,
+                );
+            }
             let infos = shaped.glyph_infos();
             let positions = shaped.glyph_positions();
             if infos.is_empty()
@@ -320,7 +328,15 @@ impl Renderer {
             let mut buffer = rustybuzz::UnicodeBuffer::new();
             buffer.push_str(text);
             buffer.guess_segment_properties();
+            #[cfg(feature = "renderer-profile")]
+            let shape_started = std::time::Instant::now();
             let shaped = rustybuzz::shape(&face, &[], buffer);
+            #[cfg(feature = "renderer-profile")]
+            {
+                self.profile.shaping_ns_total = self.profile.shaping_ns_total.saturating_add(
+                    shape_started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64,
+                );
+            }
             let infos = shaped.glyph_infos();
             let positions = shaped.glyph_positions();
             if infos.is_empty()
@@ -383,8 +399,13 @@ impl Renderer {
     /// `has_bold_glyph` first; otherwise this falls back to the primary face.
     pub(super) fn glyph_bold(&mut self, ch: char) -> &GlyphBitmap {
         let key = GlyphCacheKey::BoldScalar(ch);
+        if self.glyph_cache.contains_key(&key) {
+            self.glyph_cache_referenced.insert(key);
+        }
         if !self.glyph_cache.contains_key(&key) {
             let font_size = self.raster_size;
+            #[cfg(feature = "renderer-profile")]
+            let raster_started = std::time::Instant::now();
             let glyph = match self
                 .bold_font
                 .as_ref()
@@ -394,10 +415,20 @@ impl Renderer {
                 Some(face_data) => hinted_glyph(&mut self.swash_context, &face_data, ch, font_size),
                 None => empty_glyph_bitmap(),
             };
+            #[cfg(feature = "renderer-profile")]
+            {
+                self.profile.raster_ns_total = self.profile.raster_ns_total.saturating_add(
+                    raster_started
+                        .elapsed()
+                        .as_nanos()
+                        .min(u128::from(u64::MAX)) as u64,
+                );
+            }
             self.make_glyph_cache_room(glyph.bitmap.len());
             self.glyph_cache_bytes = self.glyph_cache_bytes.saturating_add(glyph.bitmap.len());
             self.glyph_cache.insert(key, glyph);
             self.glyph_cache_order.push_back(key);
+            self.glyph_cache_referenced.insert(key);
         }
         self.glyph_cache
             .entry(key)
@@ -411,6 +442,7 @@ impl Renderer {
             {
                 self.profile.glyph_hits = self.profile.glyph_hits.saturating_add(1);
             }
+            self.glyph_cache_referenced.insert(key);
         } else {
             #[cfg(feature = "renderer-profile")]
             {
@@ -422,6 +454,8 @@ impl Renderer {
                 .position(|face| face.font.has_glyph(ch))
                 .unwrap_or(0);
             let font_size = self.raster_size;
+            #[cfg(feature = "renderer-profile")]
+            let raster_started = std::time::Instant::now();
             let glyph = match self.fonts.get(face_index) {
                 Some(face) => {
                     let face_data = Arc::clone(&face.data);
@@ -429,10 +463,20 @@ impl Renderer {
                 }
                 None => empty_glyph_bitmap(),
             };
+            #[cfg(feature = "renderer-profile")]
+            {
+                self.profile.raster_ns_total = self.profile.raster_ns_total.saturating_add(
+                    raster_started
+                        .elapsed()
+                        .as_nanos()
+                        .min(u128::from(u64::MAX)) as u64,
+                );
+            }
             self.make_glyph_cache_room(glyph.bitmap.len());
             self.glyph_cache_bytes = self.glyph_cache_bytes.saturating_add(glyph.bitmap.len());
             self.glyph_cache.insert(key, glyph);
             self.glyph_cache_order.push_back(key);
+            self.glyph_cache_referenced.insert(key);
         }
         self.glyph_cache
             .entry(key)
@@ -452,12 +496,15 @@ impl Renderer {
             {
                 self.profile.glyph_hits = self.profile.glyph_hits.saturating_add(1);
             }
+            self.glyph_cache_referenced.insert(key);
         } else {
             #[cfg(feature = "renderer-profile")]
             {
                 self.profile.glyph_misses = self.profile.glyph_misses.saturating_add(1);
             }
             let font_size = self.raster_size;
+            #[cfg(feature = "renderer-profile")]
+            let raster_started = std::time::Instant::now();
             let glyph = match self.fonts.get(face_index) {
                 Some(face) => {
                     let face_data = Arc::clone(&face.data);
@@ -465,10 +512,20 @@ impl Renderer {
                 }
                 None => empty_glyph_bitmap(),
             };
+            #[cfg(feature = "renderer-profile")]
+            {
+                self.profile.raster_ns_total = self.profile.raster_ns_total.saturating_add(
+                    raster_started
+                        .elapsed()
+                        .as_nanos()
+                        .min(u128::from(u64::MAX)) as u64,
+                );
+            }
             self.make_glyph_cache_room(glyph.bitmap.len());
             self.glyph_cache_bytes = self.glyph_cache_bytes.saturating_add(glyph.bitmap.len());
             self.glyph_cache.insert(key, glyph);
             self.glyph_cache_order.push_back(key);
+            self.glyph_cache_referenced.insert(key);
         }
         self.glyph_cache
             .entry(key)
@@ -481,8 +538,13 @@ impl Renderer {
     /// `bold_font.is_some()` first (falls back to the primary face).
     pub(super) fn glyph_index_bold(&mut self, glyph_id: u16) -> &GlyphBitmap {
         let key = GlyphCacheKey::IndexedBold { glyph_id };
+        if self.glyph_cache.contains_key(&key) {
+            self.glyph_cache_referenced.insert(key);
+        }
         if !self.glyph_cache.contains_key(&key) {
             let font_size = self.raster_size;
+            #[cfg(feature = "renderer-profile")]
+            let raster_started = std::time::Instant::now();
             let glyph = match self
                 .bold_font
                 .as_ref()
@@ -494,10 +556,20 @@ impl Renderer {
                 }
                 None => empty_glyph_bitmap(),
             };
+            #[cfg(feature = "renderer-profile")]
+            {
+                self.profile.raster_ns_total = self.profile.raster_ns_total.saturating_add(
+                    raster_started
+                        .elapsed()
+                        .as_nanos()
+                        .min(u128::from(u64::MAX)) as u64,
+                );
+            }
             self.make_glyph_cache_room(glyph.bitmap.len());
             self.glyph_cache_bytes = self.glyph_cache_bytes.saturating_add(glyph.bitmap.len());
             self.glyph_cache.insert(key, glyph);
             self.glyph_cache_order.push_back(key);
+            self.glyph_cache_referenced.insert(key);
         }
         self.glyph_cache
             .entry(key)
@@ -510,9 +582,16 @@ impl Renderer {
         {
             let Some(oldest) = self.glyph_cache_order.pop_front() else {
                 self.glyph_cache.clear();
+                self.glyph_cache_referenced.clear();
                 self.glyph_cache_bytes = 0;
                 break;
             };
+            // CLOCK second chance: a glyph touched since the last sweep
+            // survives this one (flag cleared, moved to the back).
+            if self.glyph_cache_referenced.remove(&oldest) {
+                self.glyph_cache_order.push_back(oldest);
+                continue;
+            }
             if let Some(glyph) = self.glyph_cache.remove(&oldest) {
                 self.glyph_cache_bytes = self.glyph_cache_bytes.saturating_sub(glyph.bitmap.len());
                 #[cfg(feature = "renderer-profile")]

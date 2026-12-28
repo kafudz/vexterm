@@ -198,20 +198,8 @@ impl Terminal {
 
     pub fn resolve_color(&self, color: Color) -> Rgb {
         match color {
-            Color::DefaultFg => self.palette_overrides[COLOR_SLOT_FG].unwrap_or_else(|| {
-                Rgb::new(
-                    config::FOREGROUND.0,
-                    config::FOREGROUND.1,
-                    config::FOREGROUND.2,
-                )
-            }),
-            Color::DefaultBg => self.palette_overrides[COLOR_SLOT_BG].unwrap_or_else(|| {
-                Rgb::new(
-                    config::BACKGROUND.0,
-                    config::BACKGROUND.1,
-                    config::BACKGROUND.2,
-                )
-            }),
+            Color::DefaultFg => self.palette_overrides[COLOR_SLOT_FG].unwrap_or(self.default_fg),
+            Color::DefaultBg => self.palette_overrides[COLOR_SLOT_BG].unwrap_or(self.default_bg),
             Color::Rgb(rgb) => rgb,
             Color::Indexed(index) => {
                 self.palette_overrides[usize::from(index)].unwrap_or_else(|| indexed_color(index))

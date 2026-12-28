@@ -117,6 +117,13 @@ pub struct Terminal {
     /// OSC 4/10/11 colour overrides (instance state, cleared by reset()).
     palette_overrides: PaletteOverrides,
     window_requests: VecDeque<WindowRequest>,
+    /// Default foreground/background (configurable; OSC 10/11 overrides
+    /// still win via palette_overrides).
+    default_fg: Rgb,
+    default_bg: Rgb,
+    /// Per-session scrollback line retaining limit (configurable, also
+    /// bounded by the global cell budget).
+    history_line_limit: usize,
     /// DEC printer emulation state.
     printer: PrinterState,
     /// Sixel image state.
@@ -195,6 +202,17 @@ impl Terminal {
             response_bytes: 0,
             clipboard_requests: VecDeque::with_capacity(config::MAX_CLIPBOARD_REQUESTS),
             palette_overrides: [None; COLOR_SLOTS],
+            default_fg: Rgb::new(
+                config::FOREGROUND.0,
+                config::FOREGROUND.1,
+                config::FOREGROUND.2,
+            ),
+            default_bg: Rgb::new(
+                config::BACKGROUND.0,
+                config::BACKGROUND.1,
+                config::BACKGROUND.2,
+            ),
+            history_line_limit: config::MAX_SCROLLBACK,
             window_requests: VecDeque::with_capacity(config::MAX_WINDOW_REQUESTS),
             printer: PrinterState::default(),
             sixel: SixelState {
@@ -542,15 +560,52 @@ impl Terminal {
         if let Some(alt) = self.alternate.as_mut() {
             alt.resize_truncate(cols, rows);
         }
-        let history_limit = Self::history_limit_for_cols(cols);
+        let history_limit = self.history_limit_for_cols(cols);
         while self.history.len() > history_limit {
             self.history.pop_front();
         }
         self.view_offset = self.view_offset.min(self.history.len());
     }
 
-    fn history_limit_for_cols(cols: usize) -> usize {
-        config::MAX_SCROLLBACK.min(config::MAX_SCROLLBACK_CELLS / cols.max(1))
+    fn history_limit_for_cols(&self, cols: usize) -> usize {
+        self.history_line_limit
+            .min(config::MAX_SCROLLBACK_CELLS / cols.max(1))
+    }
+
+    /// Sets the per-session scrollback line limit (also still bounded by
+    /// the global cell budget). Lines beyond it are dropped oldest-first.
+    pub fn set_history_line_limit(&mut self, limit: usize) {
+        self.history_line_limit = limit.min(config::MAX_SCROLLBACK);
+        let limit = self.history_limit_for_cols(self.cols);
+        while self.history.len() > limit {
+            self.history.pop_front();
+        }
+        self.view_offset = self.view_offset.min(self.history.len());
+    }
+
+    pub fn history_line_limit(&self) -> usize {
+        self.history_line_limit
+    }
+
+    pub fn default_fg(&self) -> Rgb {
+        self.default_fg
+    }
+
+    pub fn default_bg(&self) -> Rgb {
+        self.default_bg
+    }
+
+    /// Sets the default (non-OSC-overridden) foreground/background colors.
+    pub fn set_default_colors(&mut self, fg: Rgb, bg: Rgb) {
+        self.default_fg = fg;
+        self.default_bg = bg;
+    }
+
+    /// Sets the power-on cursor appearance (config defaults; DECSCUSR
+    /// sequences still override at runtime).
+    pub fn set_cursor_defaults(&mut self, shape: CursorShape, blinking: bool) {
+        self.cursor_shape = shape;
+        self.cursor_blinking = blinking;
     }
 
     fn adjust_image_rows(&mut self, top: usize, bottom: usize, delta: isize) {
@@ -621,7 +676,7 @@ impl Terminal {
                     wrapped: flag,
                 });
             }
-            let history_limit = Self::history_limit_for_cols(cols);
+            let history_limit = self.history_limit_for_cols(cols);
             while self.history.len() > history_limit {
                 self.history.pop_front();
             }

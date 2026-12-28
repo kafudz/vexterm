@@ -220,6 +220,11 @@ struct RendererProfile {
     frames: u64,
     render_ns_total: u64,
     render_ns_max: u64,
+    /// Time inside rustybuzz shaping (cache-miss path) vs glyph
+    /// rasterization (cache-miss path), so shaping and raster cost can
+    /// be told apart from overall frame time.
+    shaping_ns_total: u64,
+    raster_ns_total: u64,
     rendered_cells: u64,
     shaped_runs: u64,
     fallback_runs: u64,
@@ -257,6 +262,11 @@ impl RendererProfile {
         eprintln!(
             "vexterm profile ({reason}): frames={frames}, render_avg={average_us}us, render_max={max_us}us, cells={}, shaped_runs={}, fallback_runs={}",
             self.rendered_cells, self.shaped_runs, self.fallback_runs
+        );
+        eprintln!(
+            "vexterm profile breakdown: shaping_avg={}us, raster_avg={}us (per frame, cache-miss paths)",
+            self.shaping_ns_total / frames / 1_000,
+            self.raster_ns_total / frames / 1_000
         );
         eprintln!(
             "vexterm profile caches: glyph_hit={:.1}% ({}/{}), shaped_hit={:.1}% ({}/{}), CJK_hit={:.1}% ({}/{}), color_glyph_hit={:.1}% ({}/{}), color_shape_hit={:.1}% ({}/{}), evictions glyph={} shaped={} CJK={} color={}",
@@ -318,6 +328,10 @@ pub struct Renderer {
     baseline_offset: usize,
     glyph_cache: HashMap<GlyphCacheKey, GlyphBitmap>,
     glyph_cache_order: VecDeque<GlyphCacheKey>,
+    /// CLOCK second-chance flags: glyphs touched since the last eviction
+    /// sweep survive one sweep (flag cleared + requeued) instead of being
+    /// evicted purely by insertion order.
+    glyph_cache_referenced: std::collections::HashSet<GlyphCacheKey>,
     glyph_cache_bytes: usize,
     shaped_cache_order: VecDeque<(bool, String)>,
     shaped_cache: ShapedCache,
@@ -430,6 +444,7 @@ impl Renderer {
             baseline_offset,
             glyph_cache: HashMap::with_capacity(MAX_GLYPH_CACHE_ENTRIES),
             glyph_cache_order: VecDeque::with_capacity(MAX_GLYPH_CACHE_ENTRIES),
+            glyph_cache_referenced: std::collections::HashSet::new(),
             glyph_cache_bytes: 0,
             shaped_cache_order: VecDeque::with_capacity(MAX_SHAPED_CACHE_ENTRIES),
             shaped_cache: HashMap::with_capacity(MAX_SHAPED_CACHE_ENTRIES / 2),
@@ -535,6 +550,7 @@ impl Renderer {
         self.force_full_damage();
         self.glyph_cache.clear();
         self.glyph_cache_order.clear();
+        self.glyph_cache_referenced.clear();
         self.glyph_cache_bytes = 0;
         self.row_cache.clear();
         self.row_hashes.clear();
@@ -553,6 +569,23 @@ impl Renderer {
         self.color_shaped_cache.clear();
         self.color_shaped_cache_order.clear();
         Ok(())
+    }
+
+    /// Replaces the bold companion face (config `font.bold`). Clears the
+    /// glyph cache because bold glyphs are cached by glyph id.
+    pub fn set_bold_font(&mut self, path: &std::path::Path) -> bool {
+        match load_font_face(path.to_path_buf()) {
+            Some(face) => {
+                self.bold_font = Some(face);
+                self.glyph_cache.clear();
+                self.glyph_cache_order.clear();
+                self.glyph_cache_referenced.clear();
+                self.glyph_cache_bytes = 0;
+                self.force_full_damage();
+                true
+            }
+            None => false,
+        }
     }
 
     #[cfg(feature = "renderer-profile")]
@@ -575,7 +608,12 @@ impl Renderer {
 #[cfg(feature = "renderer-profile")]
 impl Drop for Renderer {
     fn drop(&mut self) {
-        if self.profile.frames > 0 && self.profile.frames % PROFILE_REPORT_INTERVAL_FRAMES != 0 {
+        if self.profile.frames > 0
+            && !self
+                .profile
+                .frames
+                .is_multiple_of(PROFILE_REPORT_INTERVAL_FRAMES)
+        {
             self.report_renderer_profile("shutdown");
         }
     }

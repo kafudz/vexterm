@@ -977,3 +977,36 @@ fn paste_payload_streaming_sanitize_bounds_large_input() {
     assert_eq!(payload.len(), config::MAX_PASTE_BYTES);
     assert!(!payload.contains(&0x1b), "no ESC may survive sanitization");
 }
+
+#[test]
+fn search_step_index_wraps_in_both_directions() {
+    assert_eq!(search_step_index(None, 0, true), None);
+    assert_eq!(search_step_index(Some(0), 0, false), None);
+    assert_eq!(search_step_index(Some(0), 3, true), Some(1));
+    assert_eq!(search_step_index(Some(2), 3, true), Some(0));
+    assert_eq!(search_step_index(Some(0), 3, false), Some(2));
+    assert_eq!(search_step_index(Some(2), 3, false), Some(1));
+    assert_eq!(search_step_index(None, 3, true), Some(0));
+    assert_eq!(search_step_index(None, 3, false), Some(2));
+    assert_eq!(search_step_index(Some(99), 3, true), Some(0));
+}
+
+#[test]
+fn cursor_style_names_map_to_terminal_shapes() {
+    assert_eq!(
+        cursor_shape_from_name("block"),
+        crate::terminal::CursorShape::Block
+    );
+    assert_eq!(
+        cursor_shape_from_name("Underline"),
+        crate::terminal::CursorShape::Underline
+    );
+    assert_eq!(
+        cursor_shape_from_name("bar"),
+        crate::terminal::CursorShape::Bar
+    );
+    assert_eq!(
+        cursor_shape_from_name("bogus"),
+        crate::terminal::CursorShape::Block
+    );
+}
