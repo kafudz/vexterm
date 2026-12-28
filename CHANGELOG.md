@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.8 (tag `v0.3.8`)
 
 - Fixed: CUU/CUD/CNL/CPL now stop at the scroll margins like xterm (found by differential fuzzing against tmux; regression test `vertical_cursor_moves_stop_at_scroll_margins`).
 - Added: `scripts/differential_fuzz.py` and `examples/screendump_cursor.rs`.
@@ -17,7 +17,7 @@ import are collected under “Since the reviewed 0.1.1 baseline”
 instead of being attributed to a tagged release that does not exist
 here.
 
-## Unreleased
+## 0.3.8 (tag `v0.3.8`)
 
 - Added automated VT conformance matrices (`tests/vt_conformance.rs`) covering
   CSI cursor/erase/edit/tab/repeat operations, OSC titles/colors/OSC 52,
