@@ -58,6 +58,19 @@ jobs:
       - run: cargo build --locked
       - run: python3 scripts/desktop_compat.py --only x11-core
 
+  # Nightly libFuzzer smoke: short fuzz runs over the committed seed
+    # corpus. Crashes/hangs fail the job; seeds are also replayed by the
+    # ordinary test suite (tests/security.rs).
+  fuzz-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: taiki-e/install-action@cargo-fuzz
+      - run: cargo fuzz run parser -- -max_total_time=30 -max_len=4096
+      - run: cargo fuzz run chunking -- -max_total_time=20 -max_len=4096
+
   bench:
     runs-on: ubuntu-latest
     steps:
@@ -88,6 +101,11 @@ jobs:
       - run: cargo build --locked --example screendump
       - run: python3 scripts/conformance.py
       - run: python3 scripts/compatibility.py --strict
+      # Differential fuzz vs tmux on a fixed seed range. The budget covers
+      # the documented tmux deviations (see the script header); exceeding
+      # it means a new divergence appeared and CI must go red.
+      - run: cargo build --locked --example screendump_cursor
+      - run: DUMPCUR=target/debug/examples/screendump_cursor python3 scripts/differential_fuzz.py --seeds 40 --ops 30 --start 0 --max-differing 6
       - run: |
           # Let xvfb-run allocate and wait for the X server socket;
           # starting vexterm immediately after backgrounding Xvfb races

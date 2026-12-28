@@ -15,7 +15,7 @@ fn main() -> std::io::Result<()> {
             .into_iter()
             .flatten()
             .filter(|cell| !cell.wide_dummy)
-            .map(|cell| cell.ch)
+            .flat_map(|cell| std::iter::once(cell.ch).chain(cell.combining_marks().iter().copied()))
             .collect();
         println!("{}", line.trim_end());
     }

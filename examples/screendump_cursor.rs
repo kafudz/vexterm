@@ -12,7 +12,7 @@ fn main() -> std::io::Result<()> {
             .into_iter()
             .flatten()
             .filter(|c| !c.wide_dummy)
-            .map(|c| c.ch)
+            .flat_map(|c| std::iter::once(c.ch).chain(c.combining_marks().iter().copied()))
             .collect();
         println!("{}", line.trim_end());
     }

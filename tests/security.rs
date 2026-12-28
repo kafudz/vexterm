@@ -433,3 +433,46 @@ fn chunk_boundaries_do_not_change_hostile_stream_results() {
         assert_eq!(term.images().len(), whole_images, "chunk size {chunk_size}");
     }
 }
+
+#[test]
+fn fuzz_seed_corpus_replays_without_panicking() {
+    // Every committed libFuzzer seed must replay cleanly through the real
+    // parser + terminal (whole-feed and byte-at-a-time must also agree on
+    // cursor position). This keeps historical crash inputs as permanent
+    // regressions in the ordinary test suite / CI.
+    let seeds_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds");
+    let entries: Vec<_> = match std::fs::read_dir(&seeds_dir) {
+        Ok(entries) => entries.filter_map(|e| e.ok()).collect(),
+        Err(_) => return, // corpus is optional in out-of-tree builds
+    };
+    assert!(!entries.is_empty(), "seed corpus must not be empty");
+    for entry in entries {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let data = std::fs::read(&path).expect("read seed");
+        let (mut whole_term, mut whole_parser) = fresh(40, 12);
+        feed(&mut whole_term, &mut whole_parser, &data);
+        let (mut split_term, mut split_parser) = fresh(40, 12);
+        for &byte in &data {
+            feed(&mut split_term, &mut split_parser, &[byte]);
+        }
+        assert_eq!(
+            whole_term.cursor(),
+            split_term.cursor(),
+            "cursor diverged for seed {}",
+            path.display()
+        );
+        for row in 0..whole_term.rows() {
+            assert_eq!(
+                whole_term.line(row),
+                split_term.line(row),
+                "row {row} diverged for seed {}",
+                path.display()
+            );
+        }
+        let (col, row) = whole_term.cursor();
+        assert!(col < whole_term.cols() && row < whole_term.rows());
+    }
+}

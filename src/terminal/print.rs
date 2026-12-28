@@ -13,6 +13,11 @@ pub(super) fn is_bidi_format_control(ch: char) -> bool {
 
 impl Terminal {
     pub fn put_char(&mut self, ch: char) {
+        // REP repeats the last graphic character received, including
+        // zero-width combining scalars: `a` + U+0308 + REP repeats the
+        // combining mark (stacking onto the a cell), not the base `a` in
+        // new cells. Record every scalar here, before any early return.
+        self.last_char = Some(ch);
         if self.printer.transparent {
             let mut buf = [0u8; 4];
             self.printer_push(ch.encode_utf8(&mut buf));
@@ -28,7 +33,6 @@ impl Terminal {
             Some(w) => w.clamp(1, 2),
             None => 1,
         };
-        self.last_char = Some(ch);
         let cols = self.cols;
         let auto_wrap = self.modes.auto_wrap;
         let mut do_wrap = false;
@@ -238,6 +242,9 @@ impl Terminal {
         };
         if needs_dotted_circle {
             self.put_char('\u{25cc}');
+            // The recursive call recorded the dotted circle; the last
+            // graphic character received is still the combining mark.
+            self.last_char = Some(mark);
         }
         let screen = self.screen_mut();
         let wrap_pending = screen.wrap_pending && auto_wrap;

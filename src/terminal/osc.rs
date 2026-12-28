@@ -60,13 +60,23 @@ impl Terminal {
         self.push_response(b"\x1b[?6c");
     }
 
-    /// DECALN: fill the screen with `E` (alignment test).
+    /// DECALN: fill the screen with `E` (alignment test). Per VT510,
+    /// DECALN also resets the scrolling margins to the full screen and
+    /// homes the cursor.
     pub fn decaln(&mut self) {
-        for line in &mut self.screen_mut().lines {
+        let rows = self.rows;
+        let screen = self.screen_mut();
+        for line in &mut screen.lines {
             for cell in line.iter_mut() {
                 *cell = Cell::new('E', Style::default(), false);
             }
         }
+        screen.scroll_top = 0;
+        screen.scroll_bottom = rows.saturating_sub(1);
+        screen.row = 0;
+        screen.col = 0;
+        screen.wrap_pending = false;
+        screen.wrapped.iter_mut().for_each(|slot| *slot = false);
     }
 
     /// OSC 4/104/10/11/12/110/111 colour queries, changes and resets.

@@ -42,7 +42,8 @@ On a system without packaged tools, test-only copies can be placed on `PATH`:
 
 ## Recorded results
 
-Environment for this report (2026-12-28):
+Environment for this report (initially recorded 2026-12-28, re-verified
+2026-12-29 for the test counts and differential campaign below):
 
 - Linux 6.18.71-2-lts x86_64
 - rustc/cargo 1.100.0; ncurses 6.6.20251230
@@ -52,9 +53,11 @@ Environment for this report (2026-12-28):
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Rust library + integration tests | `cargo test --locked` | 307 passed with `--include-ignored` under xvfb (306 plain), 0 failed (display/bench gates) |
-| Full suite incl. display-gated PTY test | `xvfb-run -a cargo test --locked -- --include-ignored --skip throughput` | 275 passed, 0 failed, 2 throughput tests filtered |
-| VT sequence matrices | `cargo test --locked --test vt_conformance` | 20 passed |
+| Rust library + integration tests | `cargo test --locked` | 313 passed, 4 ignored, 0 failed |
+| Full suite incl. display-gated PTY tests | `xvfb-run -a cargo test --locked -- --include-ignored --skip throughput` | 315 passed, 0 failed, 2 throughput tests filtered |
+| VT sequence matrices | `cargo test --locked --test vt_conformance` | 23 passed |
+| Security regressions | `cargo test --locked --test security` | 19 passed |
+| Differential fuzz vs tmux | `python3 scripts/differential_fuzz.py --seeds 40 --ops 30 --max-differing 6` | within budget (4 differing, all documented tmux deviations) |
 | terminfo source validation | `cargo test --locked --test terminfo` | 3 passed |
 | Scripted vttest differential run | `python3 scripts/conformance.py` | 36/36 screens match (menus 1, 2, 3, 8) |
 | Real application compatibility | `python3 scripts/compatibility.py --strict` | 9/9 checks passed, 0 skipped |
@@ -138,7 +141,8 @@ the compiled entries with `tput`/`infocmp` and real applications.
   C1 ST (`0x9c`) terminates OSC and string types; C0 controls inside CSI are
   executed where appropriate.
 - ESC: IND (`D`), NEL (`E`), RI (`M`), HTS (`H`), DECSC (`7`), DECRC (`8`), RIS
-  (`c`), DECID (`Z`), DECALN (`#8`), G0/G1 charset designation (`(0`, `)0` for
+  (`c`), DECID (`Z`), DECALN (`#8`: fills the screen with `E`, resets scroll
+  margins to the full screen and homes the cursor), G0/G1 charset designation (`(0`, `)0` for
   DEC special graphics). `ESC =`/`ESC >` are accepted no-ops.
 - DEC special graphics mapping: the standard VT100 table for `` ` `` through
   `~`, including `_` as blank.
@@ -151,6 +155,8 @@ the compiled entries with `tput`/`infocmp` and real applications.
   DCH, `X` ECH, `L` IL, `M` DL, `S` SU, `T` SD, `r` DECSTBM, `s`/`u` save/restore,
   `! p` soft reset.
 - Reports: DSR `5 n` (`CSI 0 n`), `6 n` and private `?6 n` cursor reports;
+  DECRPM mode reports `CSI Ps $ p` / `CSI ? Ps $ p` (one `CSI [?]Ps;Pv $ y`
+  reply per mode: 1 set, 2 reset, 0 unrecognized);
   DA1 `c`/`0 c` (`CSI ? 6 c`), DA2 `> c`/`> 0 c` (`CSI > 0 ; 1 ; 0 c`);
   DECSCUSR `CSI Ps SP q` for 0–6 (block/underline/bar, blinking/steady);
   DEC printer controls `4 i`, `5 i`, `?4 i`, `?5 i`, window ops `4 t`, `8 t`,

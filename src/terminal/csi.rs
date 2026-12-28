@@ -99,6 +99,41 @@ impl Terminal {
         }
     }
 
+    /// DECRPM (Ps $ p) value for one mode: 1 = set, 2 = reset,
+    /// 0 = not recognized (not tracked by this terminal).
+    fn mode_report_value(&self, private: bool, mode: u16) -> u16 {
+        let tracked: Option<bool> = if !private {
+            match mode {
+                4 => Some(self.modes.insert_mode),
+                20 => Some(self.modes.newline_mode),
+                _ => None,
+            }
+        } else {
+            match mode {
+                1 => Some(self.modes.app_cursor_keys),
+                5 => Some(self.modes.reverse_video),
+                6 => Some(self.modes.origin_mode),
+                7 => Some(self.modes.auto_wrap),
+                9 => Some(self.modes.mouse_tracking == MouseTracking::X10),
+                12 => Some(self.cursor_blinking),
+                25 => Some(self.cursor_visible),
+                47 | 1047 | 1049 => Some(self.use_alternate),
+                1000 => Some(self.modes.mouse_tracking == MouseTracking::Normal),
+                1002 => Some(self.modes.mouse_tracking == MouseTracking::ButtonEvent),
+                1003 => Some(self.modes.mouse_tracking == MouseTracking::AnyEvent),
+                1004 => Some(self.modes.focus_reporting),
+                1006 => Some(self.modes.mouse_sgr),
+                2004 => Some(self.modes.bracketed_paste),
+                _ => None,
+            }
+        };
+        match tracked {
+            Some(true) => 1,
+            Some(false) => 2,
+            None => 0,
+        }
+    }
+
     pub fn set_mode(&mut self, private: bool, mode: u16, enabled: bool) {
         if !private {
             // ANSI modes: IRM (4) and LNM (20); the others are ignored.
@@ -386,6 +421,20 @@ impl Terminal {
             }
             b'g' => self.clear_tab_stops(params.first().and_then(|v| *v).unwrap_or(0)),
             b'p' if intermediates == &b"!"[..] => self.reset(),
+            b'p' if intermediates == &b"$"[..] => {
+                // DECRPM: mode report. One reply per requested mode:
+                // `CSI Ps ; Pv $ y` (ANSI) or `CSI ? Ps ; Pv $ y` (DEC
+                // private), Pv = 0 unrecognized / 1 set / 2 reset.
+                for mode in params.iter().filter_map(|v| *v) {
+                    let value = self.mode_report_value(private, mode);
+                    let reply = if private {
+                        format!("\x1b[?{mode};{value}$y")
+                    } else {
+                        format!("\x1b[{mode};{value}$y")
+                    };
+                    self.push_response(reply.as_bytes());
+                }
+            }
             b'q' if private_prefix.is_none() && intermediates == &b" "[..] => {
                 self.set_cursor_style(value(0, 0))
             }

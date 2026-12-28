@@ -124,3 +124,154 @@ fn binary_stays_alive_under_display() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+fn session_proxy() -> Option<winit::event_loop::EventLoopProxy<vexterm::pty::UiEvent>> {
+    use winit::platform::x11::EventLoopBuilderExtX11;
+    let mut builder = winit::event_loop::EventLoop::<vexterm::pty::UiEvent>::with_user_event();
+    builder.with_any_thread(true);
+    builder.build().ok()?.create_proxy().into()
+}
+
+fn read_until<F: Fn(&[u8]) -> bool>(
+    session: &vexterm::pty::PtySession,
+    what: &str,
+    pred: F,
+) -> Vec<u8> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut received = Vec::new();
+    while std::time::Instant::now() < deadline {
+        for chunk in session.take_output() {
+            received.extend_from_slice(&chunk);
+        }
+        if pred(&received) {
+            return received;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!(
+        "timed out waiting for {what}; got {:?}",
+        String::from_utf8_lossy(&received)
+    );
+}
+
+#[test]
+fn pty_session_resize_updates_child_winsize() {
+    if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        eprintln!("skipping: no display for event-loop proxy");
+        return;
+    }
+    let Some(proxy) = session_proxy() else {
+        eprintln!("skipping: event loop unavailable");
+        return;
+    };
+    let mut session = vexterm::pty::PtySession::spawn(
+        "sh".into(),
+        vec!["-c".into(), "stty size; read x; stty size".into()],
+        80,
+        24,
+        proxy,
+        None,
+    )
+    .expect("spawn PtySession");
+    let out = read_until(&session, "initial stty size", |b| {
+        String::from_utf8_lossy(b).contains("24 80")
+    });
+    assert!(String::from_utf8_lossy(&out).contains("24 80"));
+    // cols=100, rows=40 -> the child must observe the new winsize (SIGWINCH
+    // reaches it through the master resize) before printing again.
+    session.resize(100, 40, 900, 840);
+    std::thread::sleep(Duration::from_millis(200));
+    session.write(b"go\n".to_vec());
+    let out = read_until(&session, "resized stty size", |b| {
+        String::from_utf8_lossy(b).contains("40 100")
+    });
+    assert!(String::from_utf8_lossy(&out).contains("40 100"));
+    session.terminate();
+}
+
+#[test]
+fn pty_session_io_log_records_child_output() {
+    if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        eprintln!("skipping: no display for event-loop proxy");
+        return;
+    }
+    let Some(proxy) = session_proxy() else {
+        eprintln!("skipping: event loop unavailable");
+        return;
+    };
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let log_path = std::env::temp_dir().join(format!(
+        "vexterm-iolog-test-{}-{unique}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&log_path);
+    // The same hardened opener the binary uses for -o.
+    let log_file = vexterm::app::open_private_log_file(&log_path).expect("open session log");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = log_file.metadata().expect("metadata").permissions().mode();
+        assert_eq!(mode & 0o077, 0, "session log must be created private");
+    }
+    let mut session = vexterm::pty::PtySession::spawn(
+        "sh".into(),
+        vec!["-c".into(), "printf hello-log; sleep 0.2".into()],
+        80,
+        24,
+        proxy,
+        Some(Box::new(log_file)),
+    )
+    .expect("spawn PtySession");
+    let _ = read_until(&session, "pty output", |b| {
+        b.windows(9).any(|w| w == b"hello-log")
+    });
+    session.terminate();
+    drop(session);
+    // The reader thread flushes per chunk; poll briefly for the copy.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let content = std::fs::read(&log_path).unwrap_or_default();
+        if content.windows(9).any(|w| w == b"hello-log") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "session log never recorded output: {content:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = std::fs::remove_file(&log_path);
+}
+
+#[test]
+#[ignore = "needs a display (Xvfb): cargo test -- --ignored binary_exits_when_child_exits"]
+fn binary_exits_when_child_exits() {
+    if std::env::var_os("DISPLAY").is_none() {
+        eprintln!("skipping: no DISPLAY");
+        return;
+    }
+    for args in [
+        &["-e", "true"][..],
+        &["-e", "sh", "-c", "printf done; exit 3"][..],
+    ] {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_vexterm"))
+            .args(args.iter())
+            .spawn()
+            .expect("spawn vexterm");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = child.try_wait().expect("poll vexterm") {
+                assert!(status.success(), "vexterm should exit 0, got {status}");
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "vexterm did not exit after child exit ({args:?})"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}

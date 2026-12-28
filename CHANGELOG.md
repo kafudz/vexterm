@@ -42,6 +42,21 @@ here.
 - Documented supported and deliberately unsupported/ignored sequences, the
   reproducible compatibility commands and the recorded test report in
   `docs/terminal-compatibility.md` and the README.
+- Differential tmux fuzz campaign (`scripts/differential_fuzz.py`, ~335
+  seeds across ascii/wide/combining vocabularies): fixed REP repeating the
+  base letter instead of the last combining scalar, and DECALN now homes
+  the cursor and resets scroll margins per VT510. Harness fixes: tmux tab
+  expansion normalization, screendump examples emit combining marks,
+  origin-mode/charset/CSI s-u/DECALN ops, and a `--max-differing` CI budget.
+  All remaining divergences are documented tmux deviations (see
+  `docs/engineering-report.md`).
+- Added DECRPM mode reports (`CSI Ps $ p`): one reply per requested mode
+  for tracked ANSI/DEC modes.
+- Expanded PTY integration tests: child winsize after resize, session-log
+  capture through the hardened opener, and binary exit when the child
+  exits; committed fuzz seeds now replay in the ordinary test suite.
+- CI: differential-fuzz budget step in the conformance job and a nightly
+  `fuzz-smoke` job (parser + chunking targets).
 - Added a Linux desktop compatibility harness (`scripts/desktop_compat.py`,
   `scripts/desktop_probe.py`, `scripts/desktop_input.c` and the protocol XML
   under `scripts/protocols/`): isolated Xvfb runs with openbox/fluxbox/i3/

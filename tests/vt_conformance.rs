@@ -6,6 +6,7 @@
 //! mouse/focus/paste mode reporting. They are deliberately deterministic and
 //! independent of windowing, so the same expectations run on every platform.
 
+use vexterm::config;
 use vexterm::parser::VtParser;
 use vexterm::terminal::{
     ClipboardRequest, ClipboardSelection, Color, CursorShape, MouseTracking, Rgb, Terminal,
@@ -844,4 +845,85 @@ fn mouse_focus_and_brackets_modes_do_not_leak_into_sequence_parsing() {
         raw_line(&term, 0),
         "paste               ".chars().take(20).collect::<String>()
     );
+}
+
+#[test]
+fn rep_repeats_last_scalar_including_combining_marks() {
+    // REP repeats the preceding graphic character: after `a` + U+0308 the
+    // last character is the combining mark, so REP stacks more marks onto
+    // the same cell (bounded by the per-cell grapheme cap) instead of
+    // printing new `a` cells.
+    let (mut term, mut parser) = fresh(20, 3);
+    feed(&mut term, &mut parser, b"a\xcc\x88\x1b[8b");
+    let cells = term.line(0).expect("row 0");
+    assert_eq!(cells[0].ch, 'a');
+    assert_eq!(
+        cells[0].combining_marks().len(),
+        config::MAX_GRAPHEME_EXTENSIONS_PER_CELL
+    );
+    assert_eq!(cells[1].ch, ' ', "REP must not print new base cells");
+    assert_eq!(term.cursor(), (1, 0));
+
+    // After a tab, REP of the combining mark still merges into the last
+    // cell and does not advance the cursor.
+    let (mut term, mut parser) = fresh(20, 3);
+    feed(&mut term, &mut parser, b"e\xcc\x81\t\x1b[9b");
+    assert_eq!(term.cursor(), (8, 0));
+    assert_eq!(line(&term, 0).trim_end(), "e");
+    assert_eq!(term.line(0).expect("row 0")[0].ch, 'e');
+}
+
+#[test]
+fn decaln_fills_screen_homes_cursor_and_resets_margins() {
+    let (mut term, mut parser) = fresh(10, 5);
+    // Shrink the scroll region, move away from home, then DECALN.
+    feed(&mut term, &mut parser, b"\x1b[2;3rabc\x1b#8");
+    assert_eq!(term.cursor(), (0, 0), "DECALN homes the cursor");
+    for row in 0..term.rows() {
+        assert!(
+            term.line(row).expect("row").iter().all(|c| c.ch == 'E'),
+            "row {row} must be all E"
+        );
+    }
+    // Margins were reset: a linefeed on row 3 (the old region bottom)
+    // now advances instead of scrolling the old 2..3 region.
+    feed(&mut term, &mut parser, b"\x1b[3;1H\n");
+    assert_eq!(term.cursor(), (0, 3));
+    // And a linefeed on the last row scrolls the full screen.
+    feed(&mut term, &mut parser, b"\x1b[5;1HX\n");
+    // The LF at the last row scrolls the (now full-screen) region up:
+    // the X line moved to row 4 (index 3) and the last row is blank.
+    assert_eq!(line(&term, 3), "XEEEEEEEEE");
+    assert_eq!(line(&term, 4), "");
+}
+
+#[test]
+fn decrqpm_mode_reports_track_modes_and_unknowns() {
+    let (mut term, mut parser) = fresh(10, 4);
+    feed(&mut term, &mut parser, b"\x1b[?1004h\x1b[?2004h\x1b[4h");
+    // DEC private reports: set (1), reset (2), unrecognized (0), in order
+    // for a multi-mode query.
+    feed(&mut term, &mut parser, b"\x1b[?1004;1006;9999$p");
+    assert_eq!(
+        term.take_responses(),
+        vec![
+            b"\x1b[?1004;1$y".to_vec(),
+            b"\x1b[?1006;2$y".to_vec(),
+            b"\x1b[?9999;0$y".to_vec(),
+        ]
+    );
+    // Resetting a mode flips its report.
+    feed(&mut term, &mut parser, b"\x1b[?1004l\x1b[?1004$p");
+    assert_eq!(term.take_responses(), vec![b"\x1b[?1004;2$y".to_vec()]);
+    // ANSI-mode reports have no `?` prefix.
+    feed(&mut term, &mut parser, b"\x1b[4$p\x1b[20$p");
+    assert_eq!(
+        term.take_responses(),
+        vec![b"\x1b[4;1$y".to_vec(), b"\x1b[20;2$y".to_vec()]
+    );
+    // Mouse tracking modes are mutually exclusive in reports too.
+    feed(&mut term, &mut parser, b"\x1b[?1002h\x1b[?1000$p");
+    assert_eq!(term.take_responses(), vec![b"\x1b[?1000;2$y".to_vec()]);
+    feed(&mut term, &mut parser, b"\x1b[?1000h\x1b[?1000$p");
+    assert_eq!(term.take_responses(), vec![b"\x1b[?1000;1$y".to_vec()]);
 }

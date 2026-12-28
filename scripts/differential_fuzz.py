@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Run: cargo build --example screendump_cursor && python3 scripts/differential_fuzz.py --seeds 80 --ops 30
-# Known tmux deviations (not vexterm bugs): pending-wrap state with ICH/DCH/ECH/REP, DECRC without prior DECSC restoring DECAWM, CHT/HPR/VPR, IL/DL outside region, DECOM+DECSTBM homing.
+# Known tmux deviations (not vexterm bugs): pending-wrap state with ICH/DCH/ECH/REP, DECRC without prior DECSC restoring DECAWM, CHT/HPR/VPR, IL/DL outside region, DECOM+DECSTBM homing, leading combining marks (vexterm draws a dotted circle, tmux drops the mark), insert-mode shifts after TAB (tmux tab cells block the shift), cursor_x == width for pending wrap.
 """Differential fuzz: random VT streams through vexterm (screendump_cursor) vs tmux.
 
 Usage: difffuzz.py [--seeds N] [--ops N] [--start S] [--vocab NAME]
@@ -57,6 +57,12 @@ class Gen:
         ops.append((1, lambda: ("m", "\x1bH")))
         ops.append((1, lambda: ("m", rng.choice(["\x1b[g", "\x1b[3g", "\x1b[0g"]))))
         ops.append((2, lambda: ("m", f"\x1b[{n(5) or ''}Z")))
+        ops.append((1, lambda: ("m", "\x1b[?6" + rng.choice("hl"))))
+        ops.append((2, lambda: ("m", rng.choice(["\x1b[s", "\x1b[u"]))))
+        ops.append((1, lambda: ("m", rng.choice(["\x1b(0", "\x1b(B", "\x0e", "\x0f"]))))
+        ops.append((1, lambda: ("m", "\x1b[?7" + rng.choice("hl"))))
+        ops.append((1, lambda: ("m", "\x1bH")))
+        ops.append((1, lambda: ("m", "\x1b#8")))
         if self.vocab in ("wide", "all"):
             ops.append((8, lambda: ("t", rng.choice(WIDE))))
             ops.append((3, lambda: ("t", rng.choice(COMB))))
@@ -82,7 +88,7 @@ def run_vex(data):
     p = subprocess.run([DUMP], input=data.encode(), capture_output=True, timeout=10)
     lines = p.stdout.decode(errors="replace").split("\n")
     cur = [l for l in lines if l.startswith("CURSOR ")][-1].split()
-    screen = [l.rstrip() for l in lines if not l.startswith("CURSOR ")][:24]
+    screen = [l.expandtabs(8).rstrip() for l in lines if not l.startswith("CURSOR ")][:24]
     return (screen + [""] * 24)[:24], (int(cur[1]), int(cur[2]))
 
 def run_tmux(data, tag):
@@ -102,7 +108,9 @@ def run_tmux(data, tag):
     finally:
         subprocess.run(base + ["kill-session", "-t", sess], capture_output=True)
         os.unlink(path)
-    lines = [l.rstrip() for l in out.split("\n")]
+    # tmux capture prints tab stops as literal TAB bytes; expand them so
+    # the comparison is about screen cells, not capture encoding.
+    lines = [l.expandtabs(8).rstrip() for l in out.split("\n")]
     return (lines + [""] * 24)[:24], (int(cur[0]), int(cur[1]))
 
 def differs(ops, tag, compare_cursor=True):
@@ -130,6 +138,8 @@ def main():
     ap.add_argument("--start", type=int, default=0)
     ap.add_argument("--vocab", default="ascii")
     ap.add_argument("--nocursor", action="store_true")
+    ap.add_argument("--max-differing", type=int, default=None,
+                    help="exit 1 if more than N seeds differ (CI budget for known tmux deviations)")
     a = ap.parse_args()
     bad = 0
     for seed in range(a.start, a.start + a.seeds):
@@ -150,6 +160,9 @@ def main():
                 print(f"  cursor: vex={vc} tmux={tc}")
     subprocess.run([TMUX, "-L", SOCK, "kill-server"], capture_output=True)
     print(f"done: {a.seeds} seeds, {bad} differing")
+    if a.max_differing is not None and bad > a.max_differing:
+        print(f"FAIL: {bad} differing seeds exceeds budget {a.max_differing}")
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()
