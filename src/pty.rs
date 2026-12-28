@@ -119,6 +119,16 @@ pub struct PtySession {
     input: SharedInput,
     killer: Box<dyn ChildKiller + Send + Sync>,
     output: SharedOutput,
+    /// Last dropped-input warning instant, for rate limiting: once the
+    /// queue is saturated a flooding child could otherwise pace an
+    /// eprintln (and the app's title alert) per response write.
+    last_drop_log: Mutex<Option<std::time::Instant>>,
+}
+
+/// True when enough time has passed since the last dropped-input warning
+/// (or none was ever logged) to log again.
+fn drop_log_due(last_elapsed: Option<std::time::Duration>) -> bool {
+    last_elapsed.is_none_or(|elapsed| elapsed >= std::time::Duration::from_secs(5))
 }
 
 impl PtySession {
@@ -262,6 +272,7 @@ impl PtySession {
             input,
             killer,
             output,
+            last_drop_log: Mutex::new(None),
         })
     }
 
@@ -291,7 +302,7 @@ impl PtySession {
         }
         drop(state);
         data_available.notify_all();
-        if dropped > 0 {
+        if dropped > 0 && self.drop_log_due() {
             if closed {
                 eprintln!("vexterm: PTY input is closed; dropped {dropped} bytes");
             } else {
@@ -302,6 +313,19 @@ impl PtySession {
             }
         }
         dropped
+    }
+
+    fn drop_log_due(&self) -> bool {
+        let mut last = self
+            .last_drop_log
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if drop_log_due(last.map(|instant| instant.elapsed())) {
+            *last = Some(std::time::Instant::now());
+            true
+        } else {
+            false
+        }
     }
 
     pub fn resize(&self, cols: usize, rows: usize, pixel_width: u32, pixel_height: u32) {
@@ -329,6 +353,14 @@ impl Drop for PtySession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drop_log_due_rate_limits_repeated_warnings() {
+        assert!(drop_log_due(None));
+        assert!(!drop_log_due(Some(std::time::Duration::from_secs(1))));
+        assert!(drop_log_due(Some(std::time::Duration::from_secs(5))));
+        assert!(drop_log_due(Some(std::time::Duration::from_secs(60))));
+    }
 
     #[test]
     fn input_queue_drops_instead_of_exceeding_the_backlog_bound() {
@@ -391,6 +423,43 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    struct SinkWriter;
+
+    impl Write for SinkWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn writer_thread_wakes_and_exits_when_input_is_closed() {
+        // Shutdown synchronization: a writer thread parked on an empty
+        // queue (child not being typed to) must exit promptly when the
+        // session closes the input side instead of leaking.
+        let input: SharedInput = Arc::new((Mutex::new(InputState::default()), Condvar::new()));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let thread_input = Arc::clone(&input);
+        let handle = thread::spawn(move || {
+            write_input_loop(Box::new(SinkWriter), &thread_input);
+            let _ = done_tx.send(());
+        });
+        // Give the writer a moment to park on the empty queue.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            done_rx.try_recv().is_err(),
+            "writer must still be parked before close"
+        );
+        close_input(&input);
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("writer thread must wake and exit after close_input");
+        handle.join().expect("writer thread joins");
     }
 
     #[test]

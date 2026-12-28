@@ -84,6 +84,18 @@ pub const MAX_CLIPBOARD_REQUESTS: usize = 8;
 pub const MAX_WINDOW_REQUESTS: usize = 16;
 /// Upper bound for spooled printer output held in memory before flushing.
 pub const MAX_PRINTER_BYTES: usize = 512 * 1024;
+/// Upper bound for the on-disk printer spool file. DEC printer output is
+/// child-controlled, so without a file-side cap a program could append
+/// forever (the default spool lives in `$XDG_RUNTIME_DIR`, often tmpfs).
+pub const MAX_PRINTER_FILE_BYTES: u64 = 16 * 1024 * 1024;
+/// Upper bound for one REP (`CSI Ps b`) graphic-repeat expansion. A repeat
+/// count is a single small sequence, so an uncapped 65535 would amplify a
+/// few input bytes into tens of thousands of cell writes on the UI thread.
+pub const MAX_REP_COUNT: usize = 4096;
+/// Upper bound for one dimension of a child-requested window pixel resize
+/// (`CSI 4;h;w t`): u16 parameters would otherwise reach the window
+/// manager as 65535px requests.
+pub const MAX_WINDOW_PIXEL_DIMENSION: u32 = 16_384;
 /// Bounds for decoded sixel images (payload, dimensions, pixels, count).
 pub const MAX_SIXEL_PAYLOAD_BYTES: usize = 256 * 1024;
 pub const MAX_SIXEL_DIMENSION: usize = 1024;

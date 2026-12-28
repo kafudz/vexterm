@@ -41,6 +41,21 @@ impl Terminal {
         self.selection_text_range((start.1, start.0 as isize), (end.1, end.0 as isize))
     }
 
+    /// Inclusive `(min_row, max_row)` viewport-relative rows that address
+    /// real lines (history + screen, or just the screen on the alternate
+    /// buffer). Selection endpoints come from pointer coordinates and are
+    /// normally clamped already; clamping here too keeps the extraction
+    /// loops bounded for any caller-supplied row, including extremes.
+    fn display_row_bounds(&self) -> (isize, isize) {
+        if self.use_alternate {
+            return (0, self.rows.saturating_sub(1) as isize);
+        }
+        let base = self.history.len() as isize - self.view_offset as isize;
+        let min_row = base.saturating_neg();
+        let max_row = (self.history.len() + self.rows) as isize - 1 - base;
+        (min_row, max_row)
+    }
+
     /// Extracts selected text between two `(column, viewport row)` endpoints.
     /// Rows may lie outside the visible viewport, so a selection that grew
     /// while drag-scrolling is copied in full rather than being clipped to the
@@ -51,8 +66,9 @@ impl Terminal {
         } else {
             (end, start)
         };
-        let start_row = start.1;
-        let end_row = end.1;
+        let (min_row, max_row) = self.display_row_bounds();
+        let start_row = start.1.clamp(min_row, max_row);
+        let end_row = end.1.clamp(min_row, max_row);
         let start_col = start.0.min(self.cols.saturating_sub(1));
         let end_col = end.0.min(self.cols.saturating_sub(1));
         let mut output = String::new();
@@ -110,8 +126,9 @@ impl Terminal {
         let max_col = self.cols.saturating_sub(1);
         let lo_col = start.0.min(end.0).min(max_col);
         let hi_col = start.0.max(end.0).min(max_col);
-        let lo_row = start.1.min(end.1);
-        let hi_row = start.1.max(end.1);
+        let (min_row, max_row) = self.display_row_bounds();
+        let lo_row = start.1.min(end.1).clamp(min_row, max_row);
+        let hi_row = start.1.max(end.1).clamp(min_row, max_row);
         let mut output = String::new();
         let mut wrote_line = false;
         let mut row = lo_row;

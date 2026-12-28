@@ -374,6 +374,28 @@ pub(super) fn is_font_collection(path: &std::path::Path) -> bool {
 // FIX: replaced `?` inside the for-loop body with `continue` so that a
 // failed usize::try_from on one collection index does not abort the
 // entire function; it now tries the remaining indices.
+/// Opens a font file without ever blocking on a FIFO/device that replaced
+/// a regular file after the caller's metadata check: the open uses
+/// `O_NONBLOCK` (a no-op for regular files) and the opened handle's own
+/// metadata must still be a regular file.
+pub(super) fn open_font_file(path: &std::path::Path) -> Option<std::fs::File> {
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .ok()?
+    };
+    #[cfg(not(unix))]
+    let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    Some(file)
+}
+
 pub(super) fn load_cjk_font(paths: &[PathBuf], preferred_index: u32) -> Option<CjkFontFace> {
     for path in paths {
         let Ok(metadata) = fs::metadata(path) else {
@@ -383,7 +405,7 @@ pub(super) fn load_cjk_font(paths: &[PathBuf], preferred_index: u32) -> Option<C
         if !metadata.is_file() || file_len == 0 || file_len > config::MAX_CJK_FONT_BYTES {
             continue;
         }
-        let Ok(file) = fs::File::open(path) else {
+        let Some(file) = open_font_file(path) else {
             continue;
         };
         let read_limit = config::MAX_CJK_FONT_BYTES.saturating_add(1);
@@ -534,7 +556,7 @@ pub(super) fn load_color_emoji_fonts(paths: &[PathBuf]) -> Vec<ColorEmojiFace> {
         {
             continue;
         }
-        let Ok(file) = fs::File::open(path) else {
+        let Some(file) = open_font_file(path) else {
             continue;
         };
         let limit = file_len.min(config::MAX_COLOR_EMOJI_FONT_BYTES);
@@ -648,10 +670,16 @@ pub(super) fn load_fonts(
         if file_len > remaining_budget {
             continue;
         }
-        let file = match fs::File::open(path) {
-            Ok(file) => file,
-            Err(error) if fonts.is_empty() => return Err(error.into()),
-            Err(_) => continue,
+        let file = match open_font_file(path) {
+            Some(file) => file,
+            None if fonts.is_empty() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("font file could not be opened: {}", path.display()),
+                )
+                .into())
+            }
+            None => continue,
         };
         let read_limit = file_len.min(config::MAX_FONT_BYTES).min(remaining_budget);
         let mut bytes = Vec::with_capacity(read_limit as usize);
@@ -743,12 +771,23 @@ pub(super) fn bold_companion_names(regular_name: &str) -> Vec<String> {
 }
 
 /// Reads one font file with the same size limits as the regular faces.
+/// The read itself is bounded with `take()` (like the other font loaders)
+/// so a file that grows between the metadata check and the read cannot
+/// be pulled in whole.
 pub(super) fn load_font_face(path: PathBuf) -> Option<FontFace> {
+    use std::io::Read;
     let metadata = fs::metadata(&path).ok()?;
     if !metadata.is_file() || metadata.len() == 0 || metadata.len() > config::MAX_FONT_BYTES {
         return None;
     }
-    let bytes = fs::read(&path).ok()?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    open_font_file(&path)?
+        .take(config::MAX_FONT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.is_empty() || bytes.len() as u64 > config::MAX_FONT_BYTES {
+        return None;
+    }
     let data: Arc<[u8]> = Arc::from(bytes.into_boxed_slice());
     let font = Font::from_bytes(Arc::clone(&data), FontSettings::default()).ok()?;
     Some(FontFace { path, font, data })

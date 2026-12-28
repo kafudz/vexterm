@@ -88,6 +88,13 @@ for the reproduction commands, tool versions, and the recorded matrix,
 including explicit N/A rows for hardware and compositor capabilities that
 could not be exercised on this host.
 
+## Security
+
+`docs/security-audit.md` records the audit of untrusted terminal output:
+parser bounds, image/clipboard/printer limits, thread lifecycle, and
+dependency advisories, with reproduction commands (`tests/security.rs`,
+`cargo audit`, and the libFuzzer targets under `fuzz/`).
+
 ## Packaging
 
 - `packaging/local/PKGBUILD` builds `vexterm` from the current source tree

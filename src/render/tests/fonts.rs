@@ -266,3 +266,24 @@ fn glyph_bitmap_clips_to_cell_even_with_negative_font_bearings() {
     }
     assert!(pixels.iter().any(|pixel| *pixel == color.packed()));
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn font_open_refuses_fifo_without_blocking() {
+    // A FIFO swapped in after the metadata check must not block startup:
+    // the nonblocking open sees it is not a regular file and gives up.
+    let path = std::env::temp_dir().join(format!("vexterm-font-fifo-test-{}", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let status = std::process::Command::new("mkfifo").arg(&path).status();
+    let Ok(status) = status else { return };
+    if !status.success() {
+        return;
+    }
+    let start = std::time::Instant::now();
+    assert!(open_font_file(&path).is_none(), "FIFO must be refused");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "opening a FIFO font path must not block"
+    );
+    let _ = std::fs::remove_file(&path);
+}

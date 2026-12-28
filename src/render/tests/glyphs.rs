@@ -595,3 +595,16 @@ fn italic_bitmap_slants_upper_rows_without_writing_outside_the_surface() {
     assert_eq!(pixels[2 * 12 + 4], 0);
     assert_eq!(pixels.len(), 144);
 }
+
+#[test]
+fn mask_sampling_survives_extreme_coordinates() {
+    use super::super::colr::sample_mask_bilinear;
+    let mask = [128u8; 16];
+    assert_eq!(sample_mask_bilinear(&mask, 4, 4, f32::INFINITY, 0.0), 0.0);
+    assert_eq!(sample_mask_bilinear(&mask, 4, 4, f32::NAN, 0.0), 0.0);
+    // Finite but astronomically out of range: saturates, never panics.
+    assert_eq!(sample_mask_bilinear(&mask, 4, 4, 1e30, 1e30), 0.0);
+    assert_eq!(sample_mask_bilinear(&mask, 4, 4, -1e30, -1e30), 0.0);
+    let mid = sample_mask_bilinear(&mask, 4, 4, 1.5, 1.5);
+    assert!(mid > 0.49 && mid < 0.51, "midpoint {mid}");
+}

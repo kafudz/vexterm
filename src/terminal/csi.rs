@@ -273,9 +273,11 @@ impl Terminal {
                 }
             }
             b'b' => {
-                // REP: repeat the preceding graphic character.
+                // REP: repeat the preceding graphic character. Capped so a
+                // tiny sequence cannot expand into unbounded cell writes.
                 if let Some(ch) = self.last_char {
-                    for _ in 0..count {
+                    let repetitions = count.min(config::MAX_REP_COUNT);
+                    for _ in 0..repetitions {
                         self.put_char(ch);
                     }
                 }
@@ -372,12 +374,12 @@ impl Terminal {
                         self.request_window(WindowRequest::ReportSizeCharsWithDecorations)
                     }
                     4 if has_resize_params => self.request_window(WindowRequest::ResizePixels {
-                        height: u32::from(value(1, 0)),
-                        width: u32::from(value(2, 0)),
+                        height: u32::from(value(1, 0)).min(config::MAX_WINDOW_PIXEL_DIMENSION),
+                        width: u32::from(value(2, 0)).min(config::MAX_WINDOW_PIXEL_DIMENSION),
                     }),
                     8 if has_resize_params => self.request_window(WindowRequest::ResizeChars {
-                        rows: value(1, 1),
-                        cols: value(2, 1),
+                        rows: value(1, 1).min(config::MAX_ROWS as u16),
+                        cols: value(2, 1).min(config::MAX_COLS as u16),
                     }),
                     _ => {}
                 }
@@ -454,6 +456,12 @@ pub fn decode_sixel(payload: &[u8]) -> Option<SixelImage> {
     let mut rows: Vec<Vec<[u8; 4]>> = Vec::new();
     let (mut x, mut y) = (0usize, 0usize);
     let mut repeat: Option<usize> = None;
+    // Total pixel writes including overwrites (`$` rewinds repaints the
+    // same band repeatedly): the final-area check alone bounds neither
+    // decode CPU nor the transient row allocation for rejected images.
+    let mut pixel_writes = 0usize;
+    let mut max_row_len = 0usize;
+    let write_cap = config::MAX_SIXEL_PIXELS.saturating_mul(4);
     let mut i = 0usize;
     while i < payload.len() {
         match payload[i] {
@@ -514,15 +522,27 @@ pub fn decode_sixel(payload: &[u8]) -> Option<SixelImage> {
                     for _ in 0..count {
                         for bit in 0..6 {
                             if bits & (1 << bit) != 0 {
+                                pixel_writes = pixel_writes.saturating_add(1);
+                                if pixel_writes > write_cap {
+                                    return None;
+                                }
                                 let yy = y + bit;
                                 if yy >= rows.len() {
                                     rows.resize(yy + 1, Vec::new());
                                 }
-                                let row = &mut rows[yy];
-                                if x >= row.len() {
-                                    row.resize(x + 1, [0, 0, 0, 0]);
+                                if x >= rows[yy].len() {
+                                    // Transient-area cap, checked before
+                                    // growing the row: rows * width may
+                                    // exceed the final pixel cap while the
+                                    // image is being decoded.
+                                    let candidate = max_row_len.max(x + 1);
+                                    if rows.len().saturating_mul(candidate) > write_cap {
+                                        return None;
+                                    }
+                                    max_row_len = candidate;
+                                    rows[yy].resize(x + 1, [0, 0, 0, 0]);
                                 }
-                                row[x] = [color[0], color[1], color[2], 255];
+                                rows[yy][x] = [color[0], color[1], color[2], 255];
                             }
                         }
                         x += 1;

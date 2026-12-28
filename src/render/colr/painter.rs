@@ -10,6 +10,11 @@ use super::*;
 /// and clip stacks, and all PaintComposite Porter-Duff and blend modes.
 const MAX_PAINTER_CLIP_DEPTH: usize = 16;
 const MAX_PAINTER_LAYER_DEPTH: usize = 16;
+const MAX_PAINTER_TRANSFORM_DEPTH: usize = 64;
+/// Total bytes of live layer buffers. At a 512px canvas one layer is
+/// 512*512*16 = 4 MiB of f32 pixels, so the depth cap alone would allow
+/// ~64 MiB transiently for one glyph; the byte budget bounds it instead.
+const MAX_PAINTER_LAYER_BYTES: usize = 4 * 1024 * 1024;
 
 pub(in crate::render) struct ColrPainter<'a> {
     context: &'a mut ScaleContext,
@@ -22,6 +27,8 @@ pub(in crate::render) struct ColrPainter<'a> {
     origin_y: usize,
     current: ColrAffine,
     transform_stack: Vec<ColrAffine>,
+    skipped_transforms: usize,
+    layer_bytes: usize,
     clips: Vec<Vec<u8>>,
     skipped_clips: usize,
     layers: Vec<(Vec<[f32; 4]>, ttf_parser::colr::CompositeMode)>,
@@ -52,6 +59,8 @@ impl<'a> ColrPainter<'a> {
             origin_y,
             current: ColrAffine::IDENTITY,
             transform_stack: Vec::new(),
+            skipped_transforms: 0,
+            layer_bytes: width.saturating_mul(height).saturating_mul(16),
             clips: Vec::new(),
             skipped_clips: 0,
             layers: vec![(
@@ -359,10 +368,17 @@ impl ttf_parser::colr::Painter<'_> for ColrPainter<'_> {
     }
 
     fn push_layer(&mut self, mode: ttf_parser::colr::CompositeMode) {
-        if self.layers.len() >= MAX_PAINTER_LAYER_DEPTH {
+        let layer_bytes = self
+            .width
+            .saturating_mul(self.height)
+            .saturating_mul(size_of::<[f32; 4]>());
+        if self.layers.len() >= MAX_PAINTER_LAYER_DEPTH
+            || self.layer_bytes.saturating_add(layer_bytes) > MAX_PAINTER_LAYER_BYTES
+        {
             self.skipped_layers = self.skipped_layers.saturating_add(1);
             return;
         }
+        self.layer_bytes = self.layer_bytes.saturating_add(layer_bytes);
         self.layers
             .push((vec![[0.0; 4]; self.width * self.height], mode));
     }
@@ -375,6 +391,9 @@ impl ttf_parser::colr::Painter<'_> for ColrPainter<'_> {
         let Some((top, mode)) = self.layers.pop() else {
             return;
         };
+        self.layer_bytes = self
+            .layer_bytes
+            .saturating_sub(top.len().saturating_mul(size_of::<[f32; 4]>()));
         let Some((dst, _)) = self.layers.last_mut() else {
             return;
         };
@@ -384,11 +403,69 @@ impl ttf_parser::colr::Painter<'_> for ColrPainter<'_> {
     }
 
     fn push_transform(&mut self, transform: ttf_parser::Transform) {
+        if self.transform_stack.len() >= MAX_PAINTER_TRANSFORM_DEPTH {
+            self.skipped_transforms = self.skipped_transforms.saturating_add(1);
+            return;
+        }
         self.transform_stack.push(self.current);
         self.current = self.current.mul(ColrAffine::from_ttf(&transform));
     }
 
     fn pop_transform(&mut self) {
+        if self.skipped_transforms > 0 {
+            self.skipped_transforms -= 1;
+            return;
+        }
         self.current = self.transform_stack.pop().unwrap_or(ColrAffine::IDENTITY);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn painter_caps_transform_depth_and_layer_bytes() {
+        let paths = crate::render::font::find_fonts(None);
+        if paths.is_empty() {
+            return;
+        }
+        let Ok((fonts, _, _, _)) = crate::render::font::load_fonts(&paths, config::FONT_SIZE)
+        else {
+            return;
+        };
+        let Some(font_ref) = SwashFontRef::from_index(&fonts[0].data, 0) else {
+            return;
+        };
+        let mut context = ScaleContext::new();
+        // 512px canvas: one layer already consumes the whole byte budget,
+        // so further pushes must be skipped instead of allocating ~64 MiB.
+        let mut painter = ColrPainter::new(
+            &mut context,
+            font_ref,
+            1000.0,
+            config::FONT_SIZE,
+            512,
+            512,
+            0,
+            0,
+        );
+        use ttf_parser::colr::Painter as _;
+        for _ in 0..200 {
+            painter.push_transform(ttf_parser::Transform::default());
+        }
+        assert!(painter.transform_stack.len() <= MAX_PAINTER_TRANSFORM_DEPTH);
+        assert!(painter.skipped_transforms > 0);
+        for _ in 0..20 {
+            painter.push_layer(ttf_parser::colr::CompositeMode::SourceOver);
+        }
+        assert_eq!(painter.layers.len(), 1, "byte budget must cap layer stack");
+        assert!(painter.skipped_layers > 0);
+        // Pops stay balanced: skipped pushes absorb pops without touching
+        // the live layers/transforms below them.
+        for _ in 0..20 {
+            painter.pop_layer();
+        }
+        assert_eq!(painter.layers.len(), 1);
     }
 }

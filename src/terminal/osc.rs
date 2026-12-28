@@ -42,9 +42,12 @@ impl Terminal {
     }
 
     pub fn set_title(&mut self, title: &str) {
+        // Drop C0/C1/DEL controls and UAX #9 bidi format controls: a title
+        // is shown by the window manager, where embedding RLO/isolates
+        // could visually reorder spoofed text.
         let cleaned: String = title
             .chars()
-            .filter(|c| !c.is_control())
+            .filter(|c| !c.is_control() && !super::print::is_bidi_format_control(*c))
             .take(256)
             .collect();
         if !cleaned.is_empty() {

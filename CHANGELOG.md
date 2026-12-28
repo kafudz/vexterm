@@ -53,6 +53,20 @@ here.
 - rwm focus handling no longer uses the EWMH-only
   `xdotool windowactivate --sync`, which timed out under rwm; `windowfocus`
   is used instead.
+- Security audit of untrusted terminal output (`docs/security-audit.md`):
+  capped REP expansion (`MAX_REP_COUNT`), total pixel writes and transient
+  area in the sixel decoder, `CSI … t` resize dimensions, and the on-disk
+  printer file (16 MiB); scroll regions now use a single drain+splice;
+  paste sanitization is a streaming pass bounded at the cap; the `-o`
+  session log uses the hardened private-file opener; relative
+  `XDG_RUNTIME_DIR` values are ignored; COLRv1 painter layer bytes and
+  transform depth are budgeted and mask sampling saturates; window titles
+  strip bidi format controls; font opens cannot block on FIFOs; `$SHELL`
+  must be absolute and `fc-match` resolves from absolute paths only;
+  accepted OSC 52 writes raise a title alert; drop/open-failure warnings
+  are rate-limited. Regression coverage in `tests/security.rs` (18 tests)
+  plus unit tests, and `swash` updated to 0.2.11. `cargo audit` reports no
+  vulnerabilities (two unmaintained-crate warnings at latest upstream).
 
 ## 0.3.7 (tag `v0.3.7`)
 

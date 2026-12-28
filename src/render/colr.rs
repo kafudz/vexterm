@@ -406,14 +406,20 @@ pub(in crate::render) fn sample_mask_bilinear(
             .and_then(|index| mask.get(index))
             .map_or(0.0, |coverage| f32::from(*coverage) / 255.0)
     };
+    if !x.is_finite() || !y.is_finite() {
+        return 0.0;
+    }
     let gx = x - 0.5;
     let gy = y - 0.5;
-    let x0 = gx.floor() as i32;
-    let y0 = gy.floor() as i32;
+    // Saturating casts/adds: a crafted transform can produce coordinates
+    // far outside the mask (huge finite values saturate the i32 cast, and
+    // x0 + 1 must not overflow at i32::MAX).
+    let x0 = gx.floor().clamp(i32::MIN as f32, i32::MAX as f32 - 1.0) as i32;
+    let y0 = gy.floor().clamp(i32::MIN as f32, i32::MAX as f32 - 1.0) as i32;
     let fx = gx - x0 as f32;
     let fy = gy - y0 as f32;
     get(x0, y0) * (1.0 - fx) * (1.0 - fy)
-        + get(x0 + 1, y0) * fx * (1.0 - fy)
-        + get(x0, y0 + 1) * (1.0 - fx) * fy
-        + get(x0 + 1, y0 + 1) * fx * fy
+        + get(x0.saturating_add(1), y0) * fx * (1.0 - fy)
+        + get(x0, y0.saturating_add(1)) * (1.0 - fx) * fy
+        + get(x0.saturating_add(1), y0.saturating_add(1)) * fx * fy
 }

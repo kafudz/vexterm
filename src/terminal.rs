@@ -337,6 +337,11 @@ impl Terminal {
 
     /// `CSI 5i` (MC5): spool the current screen to the printer output.
     pub fn print_screen_now(&mut self) {
+        // Building each line costs a full row scan; skip the work entirely
+        // once the spool is full instead of allocating lines to discard.
+        if self.printer.output.len() >= config::MAX_PRINTER_BYTES {
+            return;
+        }
         for row in 0..self.rows {
             let line = self.line_text(row);
             self.printer_push(&line);
@@ -345,6 +350,9 @@ impl Terminal {
     }
 
     fn print_current_line(&mut self) {
+        if self.printer.output.len() >= config::MAX_PRINTER_BYTES {
+            return;
+        }
         let row = self.screen().row;
         let line = self.line_text(row);
         self.printer_push(&line);
@@ -560,45 +568,64 @@ impl Terminal {
         let cols = self.cols;
         let save_history = !self.use_alternate && top == 0 && bottom + 1 == self.rows;
         let blank = Cell::new(' ', erase_style(self.style), false);
-        for _ in 0..count {
-            let (removed, removed_flag) = {
-                let screen = self.screen_mut();
-                let mut removed = screen.lines.remove(top);
-                // The removed line's flag travels with it into scrollback
-                // (into its HistoryLine); the line below keeps its own.
-                let removed_flag = if top < screen.wrapped.len() {
-                    screen.wrapped.remove(top)
-                } else {
-                    false
-                };
-                if save_history {
-                    screen.lines.insert(bottom, vec![blank; cols]);
-                    screen.wrapped.insert(bottom, false);
-                    (Some(removed), removed_flag)
-                } else {
-                    // Recycle the allocation instead of freeing one row and
-                    // allocating another for every scrolled line.
-                    removed.clear();
-                    removed.resize(cols, blank);
-                    screen.lines.insert(bottom, removed);
-                    screen.wrapped.insert(bottom, false);
-                    (None, removed_flag)
-                }
+        // One drain + one splice for the whole region instead of a
+        // remove/insert pair per line (each of which memmoved the whole
+        // region): a full-height scroll is O(rows) pointer moves total,
+        // not O(rows * count). The removed lines' wrap flags travel with
+        // them into scrollback when history is being saved.
+        let removed: Vec<(Vec<Cell>, bool)> = {
+            let screen = self.screen_mut();
+            let end = (top + count).min(screen.lines.len());
+            let removed_count = end - top;
+            let flags: Vec<bool> = screen
+                .wrapped
+                .drain(top..end.min(screen.wrapped.len()))
+                .collect();
+            let mut removed_lines: Vec<Vec<Cell>> = screen.lines.drain(top..end).collect();
+            let blanks: Vec<Vec<Cell>> = if save_history {
+                (0..removed_count).map(|_| vec![blank; cols]).collect()
+            } else {
+                // Recycle the removed allocations as the new blank lines.
+                removed_lines
+                    .drain(..)
+                    .map(|mut line| {
+                        line.clear();
+                        line.resize(cols, blank);
+                        line
+                    })
+                    .collect()
             };
-            if let Some(removed) = removed {
+            // After the drain the region ends at bottom - removed_count,
+            // so the blanks belong at bottom + 1 - removed_count.
+            let insert_at = (bottom + 1)
+                .saturating_sub(removed_count)
+                .min(screen.lines.len());
+            let flag_count = blanks.len();
+            screen.lines.splice(insert_at..insert_at, blanks);
+            screen
+                .wrapped
+                .splice(insert_at..insert_at, vec![false; flag_count]);
+            if save_history {
+                removed_lines.into_iter().zip(flags).collect()
+            } else {
+                Vec::new()
+            }
+        };
+        if save_history {
+            for (line, flag) in removed {
                 if self.view_offset > 0 {
                     self.view_offset = self.view_offset.saturating_add(1);
                 }
                 self.history.push_back(HistoryLine {
-                    cells: removed,
-                    wrapped: removed_flag,
+                    cells: line,
+                    wrapped: flag,
                 });
-                let history_limit = Self::history_limit_for_cols(cols);
-                while self.history.len() > history_limit {
-                    self.history.pop_front();
-                }
-                self.view_offset = self.view_offset.min(self.history.len());
             }
+            let history_limit = Self::history_limit_for_cols(cols);
+            while self.history.len() > history_limit {
+                self.history.pop_front();
+            }
+            self.view_offset = self.view_offset.min(self.history.len());
         }
     }
 
@@ -607,17 +634,30 @@ impl Terminal {
         self.adjust_image_rows(top, bottom, count as isize);
         let cols = self.cols;
         let blank = Cell::new(' ', erase_style(self.style), false);
-        for _ in 0..count {
-            let screen = self.screen_mut();
-            let mut recycled = screen.lines.remove(bottom);
-            if bottom < screen.wrapped.len() {
-                screen.wrapped.remove(bottom);
-            }
-            recycled.clear();
-            recycled.resize(cols, blank);
-            screen.lines.insert(top, recycled);
-            screen.wrapped.insert(top, false);
+        // Mirror of scroll_up: drain the bottom lines once, recycle them
+        // as blanks, and splice them in at the top in one memmove.
+        let screen = self.screen_mut();
+        let start = (bottom + 1).saturating_sub(count);
+        let end = (bottom + 1).min(screen.lines.len());
+        if start >= end {
+            return;
         }
+        let removed_count = end - start;
+        let _ = screen.wrapped.drain(start..end.min(screen.wrapped.len()));
+        let blanks: Vec<Vec<Cell>> = screen
+            .lines
+            .drain(start..end)
+            .map(|mut line| {
+                line.clear();
+                line.resize(cols, blank);
+                line
+            })
+            .collect();
+        let insert_at = top.min(screen.lines.len());
+        screen.lines.splice(insert_at..insert_at, blanks);
+        screen
+            .wrapped
+            .splice(insert_at..insert_at, vec![false; removed_count]);
     }
 
     pub fn move_cursor(&mut self, row: usize, col: usize) {

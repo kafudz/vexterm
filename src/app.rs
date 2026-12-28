@@ -20,6 +20,7 @@ use crate::terminal::{
 };
 
 mod clipboard;
+pub use clipboard::open_private_log_file;
 mod input;
 mod window;
 
@@ -155,6 +156,10 @@ pub struct VextermApp {
     // size before the zoom): if the deadline passes with the size unchanged,
     // the grid is re-synced to the current window size.
     zoom_resync: Option<(Instant, PhysicalSize<u32>)>,
+    /// Printer-file open failures are reported once until a flush succeeds
+    /// again; a child flooding printer sequences against a broken path
+    /// must not pace a syscall + log + title update per chunk.
+    printer_open_warned: bool,
 }
 
 /// Drops an expired title alert. Split out so expiry semantics (alert
@@ -211,6 +216,7 @@ impl VextermApp {
             redraw_pending: false,
             blink_text_present: false,
             zoom_resync: None,
+            printer_open_warned: false,
         }
     }
 

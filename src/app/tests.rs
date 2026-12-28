@@ -877,3 +877,103 @@ fn pty_pixel_size_follows_cell_metrics_at_the_current_scale() {
     // so the PTY pixel dimensions double.
     assert_eq!(pty_pixel_size_for(80, 24, 20, 40), (1600, 960));
 }
+
+#[test]
+#[cfg(unix)]
+fn printer_append_stops_at_the_file_size_cap() {
+    // DEC printer output is child-controlled: the spool file must not grow
+    // without bound even though each in-memory drain is capped.
+    let path = unique_printer_test_path("cap");
+    let _ = std::fs::remove_file(&path);
+    {
+        let file = open_printer_file(&path).expect("create printer file");
+        let written =
+            append_printer_output_with_cap(&file, "0123456789", 12).expect("append under cap");
+        assert_eq!(written, 10);
+        let written = append_printer_output_with_cap(&file, "hello", 12).expect("append at cap");
+        assert_eq!(written, 2, "only the room left under the cap is written");
+        let written = append_printer_output_with_cap(&file, "more", 12).expect("append past cap");
+        assert_eq!(written, 0, "a full printer file accepts nothing");
+    }
+    assert_eq!(std::fs::read(&path).expect("read"), b"0123456789he");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn printer_path_ignores_relative_xdg_runtime_dir() {
+    // A relative XDG_RUNTIME_DIR would spool screen text into the launch
+    // cwd; only absolute values are honored.
+    assert_eq!(
+        printer_file_path_from(None, Some("relative/run".into())),
+        std::path::PathBuf::from("/tmp/vexterm-printer.log")
+    );
+    assert_eq!(
+        printer_file_path_from(None, Some("/run/user/1000".into())),
+        std::path::PathBuf::from("/run/user/1000/vexterm-printer.log")
+    );
+    assert_eq!(
+        printer_file_path_from(
+            Some("/tmp/custom.log".into()),
+            Some("/run/user/1000".into())
+        ),
+        std::path::PathBuf::from("/tmp/custom.log")
+    );
+    assert_eq!(
+        printer_file_path_from(None, None),
+        std::path::PathBuf::from("/tmp/vexterm-printer.log")
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn session_log_file_is_private_truncating_and_refuses_symlinks() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = unique_printer_test_path("session-log");
+    let _ = std::fs::remove_file(&path);
+    {
+        let mut file = open_private_log_file(&path).expect("create session log");
+        assert_eq!(
+            file.metadata().expect("metadata").permissions().mode() & 0o077,
+            0,
+            "session log must be private"
+        );
+        file.write_all(b"first\n").expect("write log");
+    }
+    // Reopening truncates like st's -o log.
+    {
+        let mut file = open_private_log_file(&path).expect("reopen session log");
+        file.write_all(b"x").expect("rewrite log");
+    }
+    assert_eq!(std::fs::read(&path).expect("read"), b"x");
+
+    // A pre-planted symlink is refused and its target left untouched.
+    let target = unique_printer_test_path("session-log-target");
+    let link = unique_printer_test_path("session-log-link");
+    let _ = std::fs::remove_file(&target);
+    let _ = std::fs::remove_file(&link);
+    std::fs::write(&target, b"victim").expect("write target");
+    #[cfg(target_os = "linux")]
+    {
+        std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+        let error = open_private_log_file(&link).expect_err("must refuse symlink");
+        assert_ne!(error.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(std::fs::read(&target).expect("target intact"), b"victim");
+        let _ = std::fs::remove_file(&link);
+    }
+    let _ = std::fs::remove_file(&target);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn paste_payload_streaming_sanitize_bounds_large_input() {
+    // A multi-megabyte clipboard selection sanitizes+truncates in one pass
+    // without materializing a second full copy: output is exactly the cap.
+    let mut text = "\x1b[201~".repeat(1024); // escape-injection attempts
+    text.push_str(&"a".repeat(16 * 1024 * 1024));
+    let (payload, truncated) = bounded_paste_payload(&text, false);
+    assert!(truncated);
+    assert_eq!(payload.len(), config::MAX_PASTE_BYTES);
+    assert!(!payload.contains(&0x1b), "no ESC may survive sanitization");
+}

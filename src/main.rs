@@ -94,7 +94,9 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let io_log: Option<Box<dyn Write + Send>> = match options.io_file.as_deref() {
         None => None,
         Some("-") => Some(Box::new(std::io::stdout())),
-        Some(path) => Some(Box::new(std::fs::File::create(path)?)),
+        Some(path) => Some(Box::new(vexterm::app::open_private_log_file(
+            std::path::Path::new(path),
+        )?)),
     };
 
     let event_loop = EventLoop::<UiEvent>::with_user_event().build()?;
@@ -123,12 +125,31 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     Ok(())
 }
 
-fn default_shell() -> (OsString, Vec<OsString>) {
-    let shell = std::env::var_os("SHELL")
-        .filter(|path| Path::new(path).is_file())
-        .unwrap_or_else(|| OsString::from(config::DEFAULT_SHELL));
-    (shell, Vec::new())
+/// Validates a `$SHELL` candidate: it must be an absolute path to an
+/// existing file. A relative value (e.g. `./sh` planted in the launch
+/// directory, or a bare name resolved through a hostile PATH) is never
+/// executed.
+fn shell_from_candidate(candidate: Option<OsString>) -> OsString {
+    candidate
+        .filter(|path| {
+            let path = Path::new(path);
+            path.is_absolute() && path.is_file()
+        })
+        .unwrap_or_else(|| OsString::from(config::DEFAULT_SHELL))
 }
+
+fn default_shell() -> (OsString, Vec<OsString>) {
+    (shell_from_candidate(std::env::var_os("SHELL")), Vec::new())
+}
+
+/// Absolute `fc-match` locations tried before giving up: resolving the
+/// helper through the ambient PATH would execute whatever binary a
+/// hostile PATH entry planted there.
+const FC_MATCH_CANDIDATES: &[&str] = &[
+    "/usr/bin/fc-match",
+    "/usr/local/bin/fc-match",
+    "/bin/fc-match",
+];
 
 /// Parses st's command line:
 /// `st [-aiv] [-c class] [-f font] [-g geometry] [-n name] [-o iofile]
@@ -296,15 +317,20 @@ fn apply_font_spec(spec: &str) -> (Option<PathBuf>, Option<f32>) {
     let path = if family.contains('/') {
         Some(PathBuf::from(family))
     } else {
-        std::process::Command::new("fc-match")
-            .arg("-f")
-            .arg("%{file}")
-            .arg(spec)
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .and_then(|output| String::from_utf8(output.stdout).ok())
-            .map(PathBuf::from)
+        let binary = FC_MATCH_CANDIDATES
+            .iter()
+            .find(|candidate| Path::new(candidate).is_file());
+        binary.and_then(|binary| {
+            std::process::Command::new(binary)
+                .arg("-f")
+                .arg("%{file}")
+                .arg(spec)
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .and_then(|output| String::from_utf8(output.stdout).ok())
+                .map(|text| PathBuf::from(text.trim()))
+        })
     };
     let resolved = match path.filter(|path| path.is_file()) {
         Some(path) => Some(path),
@@ -386,6 +412,32 @@ mod tests {
         assert!(parse(&["-l", "/dev/ttyS0"]).is_err());
         assert!(matches!(parse(&["-v"]), Ok(Parsed::Version)));
         assert!(matches!(parse(&["--help"]), Ok(Parsed::Help)));
+    }
+
+    #[test]
+    fn shell_candidate_must_be_an_absolute_existing_file() {
+        let exe = std::env::current_exe().expect("current exe");
+        assert_eq!(
+            shell_from_candidate(Some(exe.clone().into_os_string())),
+            exe.into_os_string()
+        );
+        // Relative and bare-name candidates are never executed.
+        assert_eq!(
+            shell_from_candidate(Some(OsString::from("./sh"))),
+            OsString::from(config::DEFAULT_SHELL)
+        );
+        assert_eq!(
+            shell_from_candidate(Some(OsString::from("sh"))),
+            OsString::from(config::DEFAULT_SHELL)
+        );
+        assert_eq!(
+            shell_from_candidate(Some(OsString::from("/nonexistent/vexterm-sh"))),
+            OsString::from(config::DEFAULT_SHELL)
+        );
+        assert_eq!(
+            shell_from_candidate(None),
+            OsString::from(config::DEFAULT_SHELL)
+        );
     }
 
     #[test]

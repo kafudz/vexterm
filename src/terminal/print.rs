@@ -4,7 +4,7 @@
 use super::*;
 
 /// Zero-width UAX #9 formatting characters (ALM, LRM/RLM, LRE..RLO, isolates).
-fn is_bidi_format_control(ch: char) -> bool {
+pub(super) fn is_bidi_format_control(ch: char) -> bool {
     matches!(
         ch as u32,
         0x061c | 0x200e | 0x200f | 0x202a..=0x202e | 0x2066..=0x2069
