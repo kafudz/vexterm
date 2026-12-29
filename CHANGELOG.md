@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.10 (tag `v0.3.10`)
 
 - Fixed: PTY termination now escalates SIGHUP -> SIGTERM -> SIGKILL, so children that ignore SIGHUP no longer outlive the session; failed spawn setup can no longer hang in `wait`; no signal is sent after the child is reaped.
 - Added: `PtySession::spawn_with` (headless notifier), `Terminal::check_invariants`, `tests/pty_lifecycle.rs`, `tests/config_faults.rs`, randomized invariant test, `docs/invariants.md`, `docs/reliability-report.md`, reliability and nightly soak CI jobs.
