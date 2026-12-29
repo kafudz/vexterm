@@ -1,8 +1,10 @@
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use winit::event_loop::EventLoopProxy;
@@ -13,6 +15,58 @@ use crate::config;
 pub enum UiEvent {
     PtyOutputReady,
     PtyExit(String),
+}
+
+/// Delivers a [`UiEvent`] to the UI. Returns false once the receiver is gone.
+/// A closure rather than an `EventLoopProxy` so the PTY lifecycle can be
+/// tested headlessly (no display, no event loop).
+pub type Notifier = Arc<dyn Fn(UiEvent) -> bool + Send + Sync>;
+
+/// How long a child gets to honour SIGHUP before SIGTERM is sent, and then
+/// how long it gets to honour SIGTERM before SIGKILL. Total worst-case time
+/// from `terminate()` to a forced kill is the sum of the two.
+const HANGUP_GRACE: Duration = Duration::from_millis(300);
+const TERM_GRACE: Duration = Duration::from_millis(700);
+const ESCALATION_POLL: Duration = Duration::from_millis(10);
+
+/// Sends `signal` to the child's process group (it is a session leader, so
+/// its group id equals its pid) and to the child itself.
+fn signal_child(pid: u32, signal: rustix::process::Signal) {
+    let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return;
+    };
+    let _ = rustix::process::kill_process_group(pid, signal);
+    let _ = rustix::process::kill_process(pid, signal);
+}
+
+/// Waits up to `grace` for `exited`; true if the child exited in time.
+fn wait_for_exit(exited: &AtomicBool, grace: Duration) -> bool {
+    let deadline = Instant::now() + grace;
+    while !exited.load(Ordering::Acquire) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(ESCALATION_POLL);
+    }
+    true
+}
+
+/// SIGHUP (already sent by the caller) -> SIGTERM -> SIGKILL. `portable-pty`
+/// only ever sends SIGHUP, which a child can trap or ignore; without this a
+/// stubborn child would outlive its window together with the threads and
+/// descriptors tied to it.
+fn escalate_termination(pid: u32, exited: &AtomicBool) {
+    if wait_for_exit(exited, HANGUP_GRACE) {
+        return;
+    }
+    signal_child(pid, rustix::process::Signal::TERM);
+    if wait_for_exit(exited, TERM_GRACE) {
+        return;
+    }
+    signal_child(pid, rustix::process::Signal::KILL);
 }
 
 #[derive(Default)]
@@ -119,6 +173,11 @@ pub struct PtySession {
     input: SharedInput,
     killer: Box<dyn ChildKiller + Send + Sync>,
     output: SharedOutput,
+    pid: Option<u32>,
+    /// Set by the wait thread right after the child has been reaped, so no
+    /// signal is ever sent to a pid that may already have been recycled.
+    exited: Arc<AtomicBool>,
+    escalating: AtomicBool,
     /// Last dropped-input warning instant, for rate limiting: once the
     /// queue is saturated a flooding child could otherwise pace an
     /// eprintln (and the app's title alert) per response write.
@@ -140,6 +199,19 @@ impl PtySession {
         proxy: EventLoopProxy<UiEvent>,
         io_log: Option<Box<dyn Write + Send>>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let notify: Notifier = Arc::new(move |event| proxy.send_event(event).is_ok());
+        Self::spawn_with(program, args, cols, rows, notify, io_log)
+    }
+
+    /// Like [`PtySession::spawn`] but delivers events through `notify`.
+    pub fn spawn_with(
+        program: OsString,
+        args: Vec<OsString>,
+        cols: usize,
+        rows: usize,
+        notify: Notifier,
+        io_log: Option<Box<dyn Write + Send>>,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let pty_system = native_pty_system();
         let pair = pty_system.openpty(PtySize {
             rows: rows.clamp(2, config::MAX_ROWS) as u16,
@@ -158,6 +230,7 @@ impl PtySession {
         let writer = pair.master.take_writer()?;
         let child = pair.slave.spawn_command(command)?;
         let mut killer = child.clone_killer();
+        let pid = child.process_id();
         drop(pair.slave);
 
         let output: SharedOutput = Arc::new((Mutex::new(OutputState::default()), Condvar::new()));
@@ -172,6 +245,11 @@ impl PtySession {
                 close_input(&input);
                 close_output(&output);
                 let _ = killer.kill();
+                // Nothing else will escalate on this path and `wait` below
+                // would hang forever on a child that ignores SIGHUP.
+                if let Some(pid) = pid {
+                    signal_child(pid, rustix::process::Signal::KILL);
+                }
                 let mut child = child
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -187,7 +265,7 @@ impl PtySession {
             return Err(Box::new(error));
         }
 
-        let read_proxy = proxy.clone();
+        let read_notify = Arc::clone(&notify);
         let reader_output = Arc::clone(&output);
         if let Err(error) = thread::Builder::new()
             .name("vexterm-pty-reader".to_owned())
@@ -229,7 +307,7 @@ impl PtySession {
                     enqueue_output_chunk(&mut state, &buffer[..size]);
                     if !state.wake_queued {
                         state.wake_queued = true;
-                        if read_proxy.send_event(UiEvent::PtyOutputReady).is_err() {
+                        if !read_notify(UiEvent::PtyOutputReady) {
                             state.closed = true;
                             space_available.notify_all();
                             break;
@@ -246,6 +324,8 @@ impl PtySession {
         }
 
         let wait_child = Arc::clone(&child);
+        let exited = Arc::new(AtomicBool::new(false));
+        let wait_exited = Arc::clone(&exited);
         if let Err(error) = thread::Builder::new()
             .name("vexterm-child-wait".to_owned())
             .spawn(move || {
@@ -255,11 +335,12 @@ impl PtySession {
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     child.wait()
                 };
+                wait_exited.store(true, Ordering::Release);
                 let status = match result {
                     Ok(status) => format!("process exited: {status:?}"),
                     Err(error) => format!("process wait failed: {error}"),
                 };
-                let _ = proxy.send_event(UiEvent::PtyExit(status));
+                let _ = notify(UiEvent::PtyExit(status));
             })
         {
             reap_failed_spawn(&child, &mut killer);
@@ -272,8 +353,29 @@ impl PtySession {
             input,
             killer,
             output,
+            pid,
+            exited,
+            escalating: AtomicBool::new(false),
             last_drop_log: Mutex::new(None),
         })
+    }
+
+    /// Child process id, if the platform reports one.
+    pub fn process_id(&self) -> Option<u32> {
+        self.pid
+    }
+
+    /// True once the child has exited and been reaped.
+    pub fn has_exited(&self) -> bool {
+        self.exited.load(Ordering::Acquire)
+    }
+
+    /// True once the reader has seen EOF/error or the session was closed and
+    /// every queued chunk has been consumed by `take_output`.
+    pub fn output_finished(&self) -> bool {
+        let (lock, _) = &*self.output;
+        let state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.closed && state.queue.is_empty()
     }
 
     pub fn take_output(&self) -> Vec<Vec<u8>> {
@@ -337,9 +439,25 @@ impl PtySession {
         });
     }
 
+    /// Stops the child: SIGHUP now, then SIGTERM and SIGKILL on a background
+    /// thread if it has not exited. Idempotent and never blocks the caller.
     pub fn terminate(&mut self) {
         close_input(&self.input);
+        if self.exited.load(Ordering::Acquire) {
+            return;
+        }
         let _ = self.killer.kill();
+        if self.escalating.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let Some(pid) = self.pid {
+            let exited = Arc::clone(&self.exited);
+            // If the thread cannot be spawned the child still received
+            // SIGHUP; there is nothing further to do without a thread.
+            let _ = thread::Builder::new()
+                .name("vexterm-pty-escalate".to_owned())
+                .spawn(move || escalate_termination(pid, &exited));
+        }
     }
 }
 

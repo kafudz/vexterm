@@ -499,6 +499,88 @@ impl Terminal {
         self.screen().lines.get(row).map(Vec::as_slice)
     }
 
+    /// Verifies the grid, cursor and scrollback invariants documented in
+    /// `docs/invariants.md`. Cheap enough (linear in the grid) for tests and
+    /// debug builds; returns a description of the first violation found.
+    pub fn check_invariants(&self) -> Result<(), String> {
+        let screens = std::iter::once(("primary", &self.primary))
+            .chain(self.alternate.as_ref().map(|screen| ("alternate", screen)));
+        for (name, screen) in screens {
+            let fail = |what: String| Err(format!("{name} screen: {what}"));
+            if screen.lines.len() != self.rows {
+                return fail(format!(
+                    "{} lines for {} rows",
+                    screen.lines.len(),
+                    self.rows
+                ));
+            }
+            if screen.wrapped.len() != self.rows {
+                return fail(format!(
+                    "wrapped has {} entries for {} rows",
+                    screen.wrapped.len(),
+                    self.rows
+                ));
+            }
+            if screen.tab_stops.len() != self.cols {
+                return fail(format!(
+                    "{} tab stops for {} cols",
+                    screen.tab_stops.len(),
+                    self.cols
+                ));
+            }
+            if screen.row >= self.rows || screen.col >= self.cols {
+                return fail(format!(
+                    "cursor ({}, {}) outside {}x{}",
+                    screen.col, screen.row, self.cols, self.rows
+                ));
+            }
+            if screen.saved_row >= self.rows || screen.saved_col >= self.cols {
+                return fail(format!(
+                    "saved cursor ({}, {}) outside {}x{}",
+                    screen.saved_col, screen.saved_row, self.cols, self.rows
+                ));
+            }
+            if screen.scroll_top > screen.scroll_bottom || screen.scroll_bottom >= self.rows {
+                return fail(format!(
+                    "scroll region {}..={} for {} rows",
+                    screen.scroll_top, screen.scroll_bottom, self.rows
+                ));
+            }
+            for (row, line) in screen.lines.iter().enumerate() {
+                if line.len() != self.cols {
+                    return fail(format!(
+                        "row {row} has {} cells for {} cols",
+                        line.len(),
+                        self.cols
+                    ));
+                }
+                if let Err(what) = check_line(line) {
+                    return fail(format!("row {row}: {what}"));
+                }
+            }
+        }
+        if self.view_offset > self.history.len() {
+            return Err(format!(
+                "view offset {} beyond {} history lines",
+                self.view_offset,
+                self.history.len()
+            ));
+        }
+        if self.history.len() > self.history_limit_for_cols(self.cols) {
+            return Err(format!(
+                "{} history lines exceed the limit {}",
+                self.history.len(),
+                self.history_line_limit
+            ));
+        }
+        for (index, entry) in self.history.iter().enumerate() {
+            if let Err(what) = check_line(&entry.cells) {
+                return Err(format!("history line {index}: {what}"));
+            }
+        }
+        Ok(())
+    }
+
     pub fn cursor(&self) -> (usize, usize) {
         let screen = self.screen();
         (screen.col, screen.row)
@@ -1030,6 +1112,37 @@ impl Terminal {
         self.printer.output.clear();
         self.sixel.images.clear();
     }
+}
+
+/// Wide-cell pairing and per-cell storage bounds for one line.
+fn check_line(line: &[Cell]) -> Result<(), String> {
+    for (col, cell) in line.iter().enumerate() {
+        if usize::from(cell.cluster_len) > MAX_COMBINING_MARKS_PER_CELL
+            || cell.prefix_len > cell.cluster_len
+        {
+            return Err(format!(
+                "col {col}: cluster {}/{}",
+                cell.prefix_len, cell.cluster_len
+            ));
+        }
+        let lead = !cell.wide_dummy && cell.display_width() == 2;
+        if lead && !line.get(col + 1).is_some_and(|next| next.wide_dummy) {
+            return Err(format!(
+                "col {col}: wide cell {:?} without a trailing dummy",
+                cell.ch
+            ));
+        }
+        if cell.wide_dummy {
+            let preceded = col > 0 && {
+                let prev = &line[col - 1];
+                !prev.wide_dummy && prev.display_width() == 2
+            };
+            if !preceded {
+                return Err(format!("col {col}: orphan wide dummy"));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

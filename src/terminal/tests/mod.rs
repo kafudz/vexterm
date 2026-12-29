@@ -8,5 +8,6 @@ fn fill_row(term: &mut Terminal, text: &str) {
 }
 
 mod editing;
+mod invariants;
 mod modes;
 mod resize;
