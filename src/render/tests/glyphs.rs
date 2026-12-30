@@ -281,22 +281,22 @@ fn classifies_dec_and_unicode_box_drawing_glyphs() {
         Some(SpecialGlyph::PowerlineBranch)
     );
     // Rounded Starship separators (E0B4-E0B7): elliptical wedge
-    // profile (filled), outline variants reuse the triangle outline.
+    // profile, solid (E0B4/E0B6) or thin arc (E0B5/E0B7).
     assert_eq!(
         classify_special_glyph('\u{e0b4}'),
-        Some(SpecialGlyph::PowerlineRoundedRight)
+        Some(SpecialGlyph::PowerlineRoundedRight { filled: true })
     );
     assert_eq!(
         classify_special_glyph('\u{e0b5}'),
-        Some(SpecialGlyph::PowerlineRight { filled: false })
+        Some(SpecialGlyph::PowerlineRoundedRight { filled: false })
     );
     assert_eq!(
         classify_special_glyph('\u{e0b6}'),
-        Some(SpecialGlyph::PowerlineRoundedLeft)
+        Some(SpecialGlyph::PowerlineRoundedLeft { filled: true })
     );
     assert_eq!(
         classify_special_glyph('\u{e0b7}'),
-        Some(SpecialGlyph::PowerlineLeft { filled: false })
+        Some(SpecialGlyph::PowerlineRoundedLeft { filled: false })
     );
 }
 
@@ -341,8 +341,9 @@ fn software_renderer_handles_powerline_and_block_glyphs() {
             },
             color
         ));
-        if matches!(glyph, '░' | '▒' | '▓') {
-            // Shades are blended over the background, not solid fg pixels.
+        if matches!(glyph, '░' | '▒' | '▓' | '\u{e0b1}' | '\u{e0b3}') {
+            // Shades and thin anti-aliased strokes are blended, so they need
+            // not contain a solid fg pixel.
             assert!(
                 pixels.iter().any(|&px| px != 0),
                 "glyph {glyph:?} produced no pixels"
@@ -589,7 +590,8 @@ fn italic_bitmap_slants_upper_rows_without_writing_outside_the_surface() {
             clip_bottom: 12,
         },
     );
-    assert_eq!(pixels[2 * 12 + 3], color.packed());
+    // The top row is shifted 1.75px: its first column gets a quarter.
+    assert_eq!(pixels[2 * 12 + 3], blend(0, color, 64));
     assert_eq!(pixels[9 * 12 + 2], color.packed());
     assert_eq!(pixels[2 * 12 + 2], 0);
     assert_eq!(pixels[2 * 12 + 4], 0);
@@ -607,4 +609,60 @@ fn mask_sampling_survives_extreme_coordinates() {
     assert_eq!(sample_mask_bilinear(&mask, 4, 4, -1e30, -1e30), 0.0);
     let mid = sample_mask_bilinear(&mask, 4, 4, 1.5, 1.5);
     assert!(mid > 0.49 && mid < 0.51, "midpoint {mid}");
+}
+
+fn separator_coverage(ch: char, width: usize, height: usize) -> Vec<u8> {
+    let mut pixels = vec![0u32; width * height];
+    let bounds = GlyphBounds {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    assert!(render_special_glyph(
+        ch,
+        &mut pixels,
+        width,
+        height,
+        bounds,
+        Rgb::new(255, 255, 255)
+    ));
+    pixels.iter().map(|pixel| (pixel & 0xff) as u8).collect()
+}
+
+#[test]
+fn rounded_separators_are_smooth_mirrored_half_ellipses() {
+    let (w, h) = (10, 22);
+    let right = separator_coverage('\u{e0b4}', w, h);
+    let left = separator_coverage('\u{e0b6}', w, h);
+    for row in 0..h {
+        let line = &right[row * w..(row + 1) * w];
+        // The flat side joins the neighbouring segment with no seam.
+        assert_eq!(line[0], 255, "row {row}");
+        // Coverage only falls off toward the curved edge.
+        assert!(line.windows(2).all(|pair| pair[0] >= pair[1]), "{line:?}");
+        for col in 0..w {
+            assert_eq!(line[col], left[row * w + w - 1 - col]);
+            assert_eq!(line[col], right[(h - 1 - row) * w + col]);
+        }
+    }
+    // Widest at the middle, narrow at the tips, anti-aliased in between.
+    assert!(right[11 * w + w - 1] >= 250);
+    assert_eq!(right[w - 1], 0);
+    assert!(right.iter().any(|&alpha| alpha > 0 && alpha < 255));
+}
+
+#[test]
+fn thin_separators_are_single_chevrons_not_crosses() {
+    let (w, h) = (10, 22);
+    for ch in ['\u{e0b1}', '\u{e0b3}', '\u{e0b5}', '\u{e0b7}'] {
+        let glyph = separator_coverage(ch, w, h);
+        let points_right = matches!(ch, '\u{e0b1}' | '\u{e0b5}');
+        // At the top row the stroke sits only at the flat side; a cross
+        // would also touch the far side.
+        let far = if points_right { w - 1 } else { 0 };
+        assert_eq!(glyph[far], 0, "{ch:?}");
+        let tip = if points_right { w - 1 } else { 0 };
+        assert!(glyph[11 * w + tip] > 0, "{ch:?} must reach its tip");
+    }
 }

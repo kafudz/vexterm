@@ -377,24 +377,12 @@ pub(super) fn glyph_origin_y(cell_y: usize, baseline_offset: usize, glyph: &Glyp
 // nearest value instead of truncating, which otherwise systematically
 // darkened every anti-aliased glyph edge by up to one LSB.
 //
-// Coverage is gamma-lifted (alpha^0.8 via a precomputed LUT): linear
-// blending in sRGB space makes thin stems (especially SemiBold/Bold at
-// small sizes) look washed out; the lift restores stem weight without
-// changing endpoints (0 and 255 map to themselves).
-pub(super) fn gamma_lut() -> &'static [u8; 256] {
-    static LUT: std::sync::OnceLock<[u8; 256]> = std::sync::OnceLock::new();
-    LUT.get_or_init(|| {
-        let mut table = [0u8; 256];
-        for (i, value) in table.iter_mut().enumerate() {
-            *value = (((i as f32 / 255.0).powf(0.8)) * 255.0).round() as u8;
-        }
-        table
-    })
-}
-
+// Coverage is used as the blend factor unmodified, matching FreeType-based
+// terminals: lifting it thickens stems and makes a font look heavier than
+// the same face elsewhere.
 #[inline(always)]
 pub(super) fn blend(destination: u32, source: Rgb, alpha: u8) -> u32 {
-    let alpha = gamma_lut()[alpha as usize] as u32;
+    let alpha = u32::from(alpha);
     let inverse = 255_u32 - alpha;
     let mix = |dst: u8, src: u8| -> u8 {
         ((dst as u32 * inverse + src as u32 * alpha + 127) / 255) as u8
@@ -441,13 +429,26 @@ pub(super) fn draw_bitmap(
             continue;
         }
 
-        let slant = if style.italic {
-            glyph.height.saturating_sub(1).saturating_sub(gy) / 4
+        // Synthetic slant in quarter pixels, split between two columns so
+        // the sheared edge stays smooth instead of stepping every 4 rows.
+        let slant4 = if style.italic {
+            glyph.height.saturating_sub(1).saturating_sub(gy)
         } else {
             0
         };
+        let (slant, fraction) = (slant4 / 4, (slant4 % 4) as u32);
+        let row_start = gy.saturating_mul(glyph.width);
+        let at = |gx: usize| {
+            u32::from(
+                glyph
+                    .bitmap
+                    .get(row_start.saturating_add(gx))
+                    .copied()
+                    .unwrap_or(0),
+            )
+        };
 
-        for gx in 0..glyph.width {
+        for gx in 0..glyph.width.saturating_add(usize::from(fraction > 0)) {
             let px = x
                 .saturating_add(isize::try_from(slant).unwrap_or(isize::MAX))
                 .saturating_add(isize::try_from(gx).unwrap_or(isize::MAX));
@@ -464,12 +465,14 @@ pub(super) fn draw_bitmap(
                 continue;
             }
 
-            let Some(&coverage) = glyph
-                .bitmap
-                .get(gy.saturating_mul(glyph.width).saturating_add(gx))
-            else {
-                continue;
+            let here = if gx < glyph.width { at(gx) } else { 0 };
+            let coverage = if fraction == 0 {
+                here
+            } else {
+                let left = if gx > 0 { at(gx - 1) } else { 0 };
+                (here * (4 - fraction) + left * fraction + 2) / 4
             };
+            let coverage = coverage.min(255) as u8;
             if coverage == 0 {
                 continue;
             }

@@ -754,20 +754,56 @@ pub(super) fn load_fonts(
     Ok((fonts, cell_width, cell_height, baseline_offset))
 }
 
-/// Weights tried for bold text, lightest first. SemiBold (600) keeps strokes
-/// clean at small sizes; full Bold (700) is the fallback.
-pub(super) const BOLD_WEIGHT_NAMES: [&str; 2] = ["SemiBold", "Bold"];
+/// Weights tried for bold text: the family's Bold, as other terminals use,
+/// then SemiBold.
+pub(super) const BOLD_WEIGHT_NAMES: [&str; 2] = ["Bold", "SemiBold"];
 
-/// Candidate bold file names for a Regular font file name
-/// (`X-Regular.ttf` -> `X-SemiBold.ttf`, `X-Bold.ttf`).
-pub(super) fn bold_companion_names(regular_name: &str) -> Vec<String> {
-    if !regular_name.contains("Regular") {
+/// Candidate file names for a styled sibling of a regular font file:
+/// `X-Regular.ttf` -> `X-<style>.ttf`, and `X.ttf` -> `X-<style>.ttf`.
+/// A name that already carries a style has no siblings.
+fn style_names(regular_name: &str, styles: &[&str]) -> Vec<String> {
+    if regular_name.contains("Regular") {
+        return styles
+            .iter()
+            .map(|style| regular_name.replacen("Regular", style, 1))
+            .collect();
+    }
+    let Some((stem, extension)) = regular_name.rsplit_once('.') else {
+        return Vec::new();
+    };
+    if ["Bold", "Italic", "Oblique", "Light", "Medium", "Thin"]
+        .iter()
+        .any(|style| stem.contains(style))
+    {
         return Vec::new();
     }
-    BOLD_WEIGHT_NAMES
+    styles
         .iter()
-        .map(|weight| regular_name.replacen("Regular", weight, 1))
+        .map(|style| format!("{stem}-{style}.{extension}"))
         .collect()
+}
+
+pub(super) fn bold_companion_names(regular_name: &str) -> Vec<String> {
+    style_names(regular_name, &BOLD_WEIGHT_NAMES)
+}
+
+pub(super) fn italic_companion_names(regular_name: &str, bold: bool) -> Vec<String> {
+    if bold {
+        style_names(
+            regular_name,
+            &["BoldItalic", "BoldOblique", "SemiBoldItalic"],
+        )
+    } else {
+        style_names(regular_name, &["Italic", "Oblique"])
+    }
+}
+
+/// The italic (or bold italic) sibling of the primary font, if installed.
+pub(super) fn load_italic_companion(regular: &std::path::Path, bold: bool) -> Option<FontFace> {
+    let name = regular.file_name()?.to_str()?;
+    italic_companion_names(name, bold)
+        .into_iter()
+        .find_map(|candidate| load_font_face(regular.with_file_name(candidate)))
 }
 
 /// Reads one font file with the same size limits as the regular faces.

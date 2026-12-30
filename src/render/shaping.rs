@@ -187,6 +187,13 @@ impl Renderer {
             baseline_offset,
         } = target;
 
+        // Italic text comes from the real italic face when there is one. Its
+        // glyph ids differ from the regular face's, so ASCII skips shaping
+        // and is drawn per cell; other scripts keep shaping and are slanted.
+        if italic && text.is_ascii() && self.italic_face(bold).is_some() {
+            return false;
+        }
+
         let shaped = if run_cache {
             self.shape_run(text)
         } else {
@@ -202,6 +209,17 @@ impl Renderer {
         // one is loaded (same-family glyph ids carry over); the faux-bold
         // double strike below is only for when there is none.
         let use_bold_face = bold && self.bold_font.is_some();
+        // Shaping ran on the regular face. Where the bold face numbers a
+        // character's glyph differently (DejaVu does for some symbols), its
+        // ids cannot be reused: draw those cells by character instead.
+        if use_bold_face
+            && self.bold_font.as_ref().is_some_and(|bold| {
+                text.chars()
+                    .any(|ch| bold.font.lookup_glyph_index(ch) != face.font.lookup_glyph_index(ch))
+            })
+        {
+            return false;
+        }
         let units_per_em = if use_bold_face {
             self.bold_font
                 .as_ref()
@@ -430,6 +448,40 @@ impl Renderer {
             self.glyph_cache_order.push_back(key);
             self.glyph_cache_referenced.insert(key);
         }
+        self.glyph_cache
+            .entry(key)
+            .or_insert_with(empty_glyph_bitmap)
+    }
+
+    fn italic_face(&self, bold: bool) -> Option<&FontFace> {
+        if bold {
+            self.bold_italic_font.as_ref()
+        } else {
+            self.italic_font.as_ref()
+        }
+    }
+
+    pub(super) fn has_italic_glyph(&self, ch: char, bold: bool) -> bool {
+        self.italic_face(bold)
+            .is_some_and(|face| face.font.has_glyph(ch))
+    }
+
+    /// Rasterizes `ch` from the real italic face. Callers must check
+    /// `has_italic_glyph` first.
+    pub(super) fn glyph_italic(&mut self, ch: char, bold: bool) -> &GlyphBitmap {
+        let key = GlyphCacheKey::ItalicScalar { ch, bold };
+        if !self.glyph_cache.contains_key(&key) {
+            let font_size = self.raster_size;
+            let glyph = match self.italic_face(bold).map(|face| Arc::clone(&face.data)) {
+                Some(data) => hinted_glyph(&mut self.swash_context, &data, ch, font_size),
+                None => empty_glyph_bitmap(),
+            };
+            self.make_glyph_cache_room(glyph.bitmap.len());
+            self.glyph_cache_bytes = self.glyph_cache_bytes.saturating_add(glyph.bitmap.len());
+            self.glyph_cache.insert(key, glyph);
+            self.glyph_cache_order.push_back(key);
+        }
+        self.glyph_cache_referenced.insert(key);
         self.glyph_cache
             .entry(key)
             .or_insert_with(empty_glyph_bitmap)

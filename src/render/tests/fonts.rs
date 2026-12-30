@@ -40,15 +40,27 @@ fn snapping_is_bounded_for_degenerate_font_advances() {
 }
 
 #[test]
-fn bold_companion_names_prefer_semibold_then_bold() {
+fn bold_companion_names_prefer_bold_then_semibold() {
     assert_eq!(
         bold_companion_names("JetBrainsMonoNerdFontMono-Regular.ttf"),
         vec![
-            "JetBrainsMonoNerdFontMono-SemiBold.ttf".to_owned(),
             "JetBrainsMonoNerdFontMono-Bold.ttf".to_owned(),
+            "JetBrainsMonoNerdFontMono-SemiBold.ttf".to_owned(),
         ]
     );
-    assert!(bold_companion_names("DejaVuSansMono.ttf").is_empty());
+    assert_eq!(
+        bold_companion_names("DejaVuSansMono.ttf")[0],
+        "DejaVuSansMono-Bold.ttf"
+    );
+    assert_eq!(
+        italic_companion_names("DejaVuSansMono.ttf", false),
+        vec!["DejaVuSansMono-Italic.ttf", "DejaVuSansMono-Oblique.ttf"]
+    );
+    assert_eq!(
+        italic_companion_names("X-Regular.ttf", true)[0],
+        "X-BoldItalic.ttf"
+    );
+    assert!(italic_companion_names("X-Bold.ttf", false).is_empty());
 }
 
 #[test]
@@ -138,15 +150,14 @@ fn discovered_jetbrains_prefers_the_mono_variant() {
 
 #[test]
 fn blend_rounds_to_the_nearest_value() {
-    // Coverage is gamma-lifted (alpha^0.8): alpha 1/255 lifts to 3/255, so
-    // 128 over black rounds to 2 (truncation + no lift would give 0 and
-    // thin every anti-aliased stem).
+    // 128 at coverage 1/255 over black rounds to 1; truncation would give 0
+    // and thin every anti-aliased stem.
     let dst = Rgb::new(0, 0, 0).packed();
     assert_eq!(
         blend(dst, Rgb::new(128, 128, 128), 1),
-        Rgb::new(2, 2, 2).packed()
+        Rgb::new(1, 1, 1).packed()
     );
-    // Endpoints are unchanged by the lift.
+    // Endpoints.
     assert_eq!(blend(dst, Rgb::new(9, 9, 9), 0), dst);
     assert_eq!(
         blend(dst, Rgb::new(9, 8, 7), 255),

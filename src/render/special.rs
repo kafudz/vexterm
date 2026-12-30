@@ -42,8 +42,12 @@ pub(super) enum SpecialGlyph {
     },
     /// Rounded wedge (U+E0B4/E0B6): elliptical leading edge instead of
     /// the straight triangle of E0B0/E0B2, matching Starship presets.
-    PowerlineRoundedRight,
-    PowerlineRoundedLeft,
+    PowerlineRoundedRight {
+        filled: bool,
+    },
+    PowerlineRoundedLeft {
+        filled: bool,
+    },
     Braille(u8),
 }
 
@@ -155,10 +159,10 @@ pub(super) fn classify_special_glyph(ch: char) -> Option<SpecialGlyph> {
         '\u{e0b3}' => Some(SpecialGlyph::PowerlineLeft { filled: false }),
         // Rounded separators (Starship powerline presets): elliptical
         // wedge profile, not the straight E0B0..E0B3 triangle.
-        '\u{e0b4}' => Some(SpecialGlyph::PowerlineRoundedRight),
-        '\u{e0b5}' => Some(SpecialGlyph::PowerlineRight { filled: false }),
-        '\u{e0b6}' => Some(SpecialGlyph::PowerlineRoundedLeft),
-        '\u{e0b7}' => Some(SpecialGlyph::PowerlineLeft { filled: false }),
+        '\u{e0b4}' => Some(SpecialGlyph::PowerlineRoundedRight { filled: true }),
+        '\u{e0b5}' => Some(SpecialGlyph::PowerlineRoundedRight { filled: false }),
+        '\u{e0b6}' => Some(SpecialGlyph::PowerlineRoundedLeft { filled: true }),
+        '\u{e0b7}' => Some(SpecialGlyph::PowerlineRoundedLeft { filled: false }),
         _ => None,
     }
 }
@@ -399,11 +403,11 @@ pub(super) fn render_special_glyph(
         SpecialGlyph::PowerlineLeft { filled } => {
             draw_powerline(pixels, width, height, bounds, color, false, filled);
         }
-        SpecialGlyph::PowerlineRoundedRight => {
-            draw_powerline_rounded(pixels, width, height, bounds, color, true);
+        SpecialGlyph::PowerlineRoundedRight { filled } => {
+            draw_powerline_rounded(pixels, width, height, bounds, color, true, filled);
         }
-        SpecialGlyph::PowerlineRoundedLeft => {
-            draw_powerline_rounded(pixels, width, height, bounds, color, false);
+        SpecialGlyph::PowerlineRoundedLeft { filled } => {
+            draw_powerline_rounded(pixels, width, height, bounds, color, false, filled);
         }
         SpecialGlyph::Braille(mask) => {
             draw_braille(pixels, width, height, bounds, color, mask);
@@ -560,6 +564,63 @@ pub(super) fn draw_powerline_branch(
     }
 }
 
+/// Sub-rows sampled per pixel row when rasterizing powerline separators.
+/// Horizontal coverage is exact, so eight steps give smooth edges.
+const SUBROWS: usize = 8;
+
+/// Fills the horizontal span `span(y) -> (start, end)` of each sub-row of a
+/// cell, blending the foreground over the cell background by coverage.
+/// Coordinates are cell-local pixels.
+fn fill_spans(
+    pixels: &mut [u32],
+    width: usize,
+    height: usize,
+    bounds: GlyphBounds,
+    color: Rgb,
+    span: impl Fn(f32) -> (f32, f32),
+) {
+    let GlyphBounds {
+        x,
+        y,
+        width: cell_width,
+        height: cell_height,
+    } = bounds;
+    let columns = cell_width.min(width.saturating_sub(x));
+    let rows = cell_height.min(height.saturating_sub(y));
+    let mut coverage = vec![0.0_f32; columns];
+    for row in 0..rows {
+        coverage.fill(0.0);
+        for sub in 0..SUBROWS {
+            let sample = row as f32 + (sub as f32 + 0.5) / SUBROWS as f32;
+            let (start, end) = span(sample);
+            for (column, total) in coverage.iter_mut().enumerate() {
+                let left = column as f32;
+                *total += (end.min(left + 1.0) - start.max(left)).max(0.0);
+            }
+        }
+        for (column, total) in coverage.iter().enumerate() {
+            let alpha = (total / SUBROWS as f32 * 255.0).round().min(255.0) as u8;
+            if alpha == 0 {
+                continue;
+            }
+            if let Some(pixel) = (y + row)
+                .checked_mul(width)
+                .and_then(|start| start.checked_add(x + column))
+                .and_then(|index| pixels.get_mut(index))
+            {
+                *pixel = blend(*pixel, color, alpha);
+            }
+        }
+    }
+}
+
+/// Stroke width of the thin (outline) separators, scaled with the cell.
+fn separator_stroke(cell_width: usize) -> f32 {
+    (cell_width as f32 / 9.0).max(1.0)
+}
+
+/// Triangular separators (U+E0B0..E0B3). The outline forms are a single
+/// chevron (`>` or `<`), not two crossing diagonals.
 pub(super) fn draw_powerline(
     pixels: &mut [u32],
     width: usize,
@@ -569,77 +630,31 @@ pub(super) fn draw_powerline(
     points_right: bool,
     filled: bool,
 ) {
-    let GlyphBounds {
-        x,
-        y,
-        width: cell_width,
-        height: cell_height,
-    } = bounds;
-    if cell_width == 0 || cell_height == 0 {
+    let (w, h) = (bounds.width as f32, bounds.height as f32);
+    if w <= 0.0 || h <= 0.0 {
         return;
     }
-    let middle = cell_height / 2;
-
-    if filled {
-        for row in 0..cell_height {
-            let distance = row.abs_diff(middle);
-            let row_width = cell_width
-                .saturating_mul(cell_height.saturating_sub(distance.saturating_mul(2)))
-                / cell_height;
-            let row_width = row_width.clamp(1, cell_width);
-            let row_x = if points_right {
-                x
-            } else {
-                x.saturating_add(cell_width.saturating_sub(row_width))
-            };
-            draw_rect(
-                pixels,
-                width,
-                height,
-                row_x,
-                y.saturating_add(row),
-                row_width,
-                1,
-                color,
-            );
+    // Horizontal thickness that yields the wanted perpendicular stroke width.
+    let slope = w / (h / 2.0);
+    let stroke = separator_stroke(bounds.width) * (1.0 + slope * slope).sqrt();
+    fill_spans(pixels, width, height, bounds, color, |sample| {
+        let t = (sample / h * 2.0 - 1.0).abs().min(1.0);
+        let edge = w * (1.0 - t);
+        let (start, end) = if filled {
+            (0.0, edge)
+        } else {
+            (edge - stroke, edge)
+        };
+        if points_right {
+            (start, end)
+        } else {
+            (w - end, w - start)
         }
-    } else {
-        let steps = cell_height.max(cell_width).max(1);
-        for step in 0..steps {
-            let horizontal = cell_width.saturating_mul(step) / steps;
-            let px = if points_right {
-                x.saturating_add(horizontal)
-            } else {
-                x.saturating_add(cell_width.saturating_sub(1).saturating_sub(horizontal))
-            };
-            let vertical = cell_height.saturating_mul(step) / steps;
-            draw_rect(
-                pixels,
-                width,
-                height,
-                px,
-                y.saturating_add(vertical),
-                1,
-                1,
-                color,
-            );
-            draw_rect(
-                pixels,
-                width,
-                height,
-                px,
-                y.saturating_add(cell_height.saturating_sub(1).saturating_sub(vertical)),
-                1,
-                1,
-                color,
-            );
-        }
-    }
+    });
 }
 
-/// Filled rounded wedge (U+E0B4/U+E0B6): per-row width follows a
-/// half-ellipse, so the leading edge curves like the font glyph's
-/// pill cap instead of a straight diagonal.
+/// Rounded separators (U+E0B4..E0B7): a half ellipse filling the cell, as
+/// in the Nerd Font glyphs, either solid or as a thin arc.
 pub(super) fn draw_powerline_rounded(
     pixels: &mut [u32],
     width: usize,
@@ -647,37 +662,29 @@ pub(super) fn draw_powerline_rounded(
     bounds: GlyphBounds,
     color: Rgb,
     points_right: bool,
+    filled: bool,
 ) {
-    let GlyphBounds {
-        x,
-        y,
-        width: cell_width,
-        height: cell_height,
-    } = bounds;
-    if cell_width == 0 || cell_height == 0 {
+    let (w, h) = (bounds.width as f32, bounds.height as f32);
+    if w <= 0.0 || h <= 0.0 {
         return;
     }
-    for row in 0..cell_height {
-        let t = ((row as f32 + 0.5) / cell_height as f32) * 2.0 - 1.0;
-        let frac = (1.0 - t * t).max(0.0).sqrt();
-        // Keep a minimum wedge (the glyph's tip is blunt, ~1/3 cell),
-        // and bias the row so the flat edge sits at the cell edge.
-        let row_width =
-            ((cell_width as f32 * (0.35 + 0.65 * frac)).round() as usize).clamp(1, cell_width);
-        let row_x = if points_right {
-            x
+    let stroke = separator_stroke(bounds.width);
+    let arc = |sample: f32, rx: f32, ry: f32| {
+        let t = (sample - h / 2.0) / ry;
+        rx * (1.0 - t * t).max(0.0).sqrt()
+    };
+    fill_spans(pixels, width, height, bounds, color, |sample| {
+        let end = arc(sample, w, h / 2.0);
+        let start = if filled {
+            0.0
         } else {
-            x.saturating_add(cell_width.saturating_sub(row_width))
+            let (rx, ry) = ((w - stroke).max(0.0), (h / 2.0 - stroke).max(0.5));
+            arc(sample, rx, ry)
         };
-        draw_rect(
-            pixels,
-            width,
-            height,
-            row_x,
-            y.saturating_add(row),
-            row_width,
-            1,
-            color,
-        );
-    }
+        if points_right {
+            (start, end)
+        } else {
+            (w - end, w - start)
+        }
+    });
 }

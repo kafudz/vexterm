@@ -149,8 +149,17 @@ impl Renderer {
                                 );
                             }
                         } else {
-                            let real_bold = style.bold && self.has_bold_glyph(cell.ch);
-                            let glyph = if real_bold {
+                            let real_italic =
+                                style.italic && self.has_italic_glyph(cell.ch, style.bold);
+                            let real_bold =
+                                style.bold && (real_italic || self.has_bold_glyph(cell.ch));
+                            let glyph_style = GlyphDrawStyle {
+                                italic: style.italic && !real_italic,
+                                ..glyph_style
+                            };
+                            let glyph = if real_italic {
+                                self.glyph_italic(cell.ch, style.bold)
+                            } else if real_bold {
                                 self.glyph_bold(cell.ch)
                             } else {
                                 self.glyph(cell.ch)

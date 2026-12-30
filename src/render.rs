@@ -83,6 +83,7 @@ struct ShapedGlyph {
 enum GlyphCacheKey {
     Scalar(char),
     BoldScalar(char),
+    ItalicScalar { ch: char, bold: bool },
     Indexed { face_index: usize, glyph_id: u16 },
     IndexedBold { glyph_id: u16 },
 }
@@ -301,6 +302,8 @@ pub struct Renderer {
     fonts: Vec<FontFace>,
     /// Real Bold face matching the primary font, when installed.
     bold_font: Option<FontFace>,
+    italic_font: Option<FontFace>,
+    bold_italic_font: Option<FontFace>,
     color_emoji_fonts: Vec<ColorEmojiFace>,
     cjk_font: Option<CjkFontFace>,
     cjk_glyph_cache: HashMap<char, GlyphBitmap>,
@@ -418,11 +421,22 @@ impl Renderer {
         if let Some(face) = bold_font.as_ref() {
             eprintln!("vexterm: bold font: {}", face.path.display());
         }
+        let italic_font = fonts
+            .first()
+            .and_then(|primary| load_italic_companion(&primary.path, false));
+        let bold_italic_font = fonts
+            .first()
+            .and_then(|primary| load_italic_companion(&primary.path, true));
+        if let Some(face) = italic_font.as_ref() {
+            eprintln!("vexterm: italic font: {}", face.path.display());
+        }
 
         Ok(Self {
             palette: [None; COLOR_SLOTS],
             fonts,
             bold_font,
+            italic_font,
+            bold_italic_font,
             color_emoji_fonts,
             cjk_font,
             cjk_glyph_cache: HashMap::with_capacity(config::MAX_CJK_GLYPH_CACHE_ENTRIES),

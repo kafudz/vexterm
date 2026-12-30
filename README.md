@@ -22,8 +22,8 @@ vexterm [-aiv] [-c class] [-f font] [-g geometry] [-n name] [-o iofile]
 ```
 
 `-a` disables the alternate screen; `-l`/`-i` are accepted but unsupported.
-Defaults live in `src/config.rs`: JetBrainsMono Nerd Font Mono (real SemiBold
-for bold, Nerd/CJK/color-emoji fallbacks when installed), pastel theme on a
+Defaults live in `src/config.rs`: JetBrainsMono Nerd Font Mono (real Bold,
+Italic and Bold Italic faces when installed, Nerd/CJK/color-emoji fallbacks), pastel theme on a
 `#121314` background, 15px internal border. Rasterization is swash-first
 (hinted) and is the only rasterizer; fontdue is retained solely for font
 parsing/metrics (`has_glyph`, advances, line metrics). Glyphs swash cannot
