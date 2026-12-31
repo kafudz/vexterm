@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.12 (tag `v0.3.12`)
 
 - Fixed: the window no longer blanks on every resize step on X11 (north-west bit gravity), and the window attributes are now applied reliably instead of being silently lost when they raced window creation.
 - Fixed: a click without a drag no longer highlights a cell like a second cursor or overwrites PRIMARY.
