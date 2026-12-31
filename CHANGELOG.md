@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.11 (tag `v0.3.11`)
 
 - Rendering: powerline separators are anti-aliased; U+E0B4-E0B7 are true half ellipses; U+E0B1/E0B3 draw chevrons instead of crosses.
 - Rendering: real Italic/Oblique and Bold Italic faces are used when installed; bold prefers Bold over SemiBold and is found for names like `DejaVuSansMono.ttf`; synthetic slant is sub-pixel.
