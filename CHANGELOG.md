@@ -5,6 +5,9 @@
 - Fixed: the window no longer blanks on every resize step on X11 (north-west bit gravity), and the window attributes are now applied reliably instead of being silently lost when they raced window creation.
 - Fixed: a click without a drag no longer highlights a cell like a second cursor or overwrites PRIMARY.
 - Changed: an unfocused window draws a hollow cursor.
+- Tests: fixed the PTY resize/io-log test helper dropping its winit
+  EventLoop, which closed the proxy channel and starved the reader thread
+  after the first chunk (caught by the release gate).
 
 ## 0.3.11 (tag `v0.3.11`)
 
