@@ -666,3 +666,26 @@ fn thin_separators_are_single_chevrons_not_crosses() {
         assert!(glyph[11 * w + tip] > 0, "{ch:?} must reach its tip");
     }
 }
+
+#[test]
+fn unfocused_cursor_is_hollow() {
+    let Ok(mut renderer) = Renderer::new(None) else {
+        return;
+    };
+    let terminal = crate::terminal::Terminal::new(4, 2);
+    let (cell_width, cell_height) = renderer.cell_size();
+    let border = renderer.border_px();
+    let (width, height) = (cell_width * 4 + 2 * border, cell_height * 2 + 2 * border);
+    let cursor = Rgb::new(config::CURSOR.0, config::CURSOR.1, config::CURSOR.2).packed();
+    let centre = (border + cell_height / 2) * width + border + cell_width / 2;
+    let corner = border * width + border;
+    // The block cursor is translucent, so compare against an empty cell.
+    let empty = centre + 2 * cell_width;
+    for (focused, filled) in [(true, true), (false, false)] {
+        renderer.set_focused(focused);
+        let mut pixels = vec![0_u32; width * height];
+        renderer.render(&terminal, &mut pixels, width, height, None, None, true);
+        assert_eq!(pixels[corner] == cursor, !focused);
+        assert_eq!(pixels[centre] != pixels[empty], filled, "focused={focused}");
+    }
+}

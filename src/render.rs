@@ -303,6 +303,8 @@ pub struct Renderer {
     /// Real Bold face matching the primary font, when installed.
     bold_font: Option<FontFace>,
     italic_font: Option<FontFace>,
+    /// An unfocused window draws the cursor as an outline.
+    focused: bool,
     bold_italic_font: Option<FontFace>,
     color_emoji_fonts: Vec<ColorEmojiFace>,
     cjk_font: Option<CjkFontFace>,
@@ -437,6 +439,7 @@ impl Renderer {
             bold_font,
             italic_font,
             bold_italic_font,
+            focused: true,
             color_emoji_fonts,
             cjk_font,
             cjk_glyph_cache: HashMap::with_capacity(config::MAX_CJK_GLYPH_CACHE_ENTRIES),
@@ -491,6 +494,10 @@ impl Renderer {
         self.prev_cursor_row = None;
         self.prev_sixel_spans.clear();
         self.row_hashes.iter_mut().for_each(|h| *h = None);
+    }
+
+    pub fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
     }
 
     pub fn cell_size(&self) -> (usize, usize) {

@@ -278,11 +278,26 @@ impl Renderer {
             damage.push((y, y.saturating_add(self.cell_height).min(height)));
             let cursor = Rgb::new(config::CURSOR.0, config::CURSOR.1, config::CURSOR.2);
 
-            match terminal.cursor_shape() {
-                CursorShape::Block => {
+            let shape = self.focused.then(|| terminal.cursor_shape());
+            match shape {
+                // Unfocused: a hollow box, as in st, kitty and alacritty.
+                None => {
+                    let line = (self.scale().round() as usize).max(1);
+                    let right = x.saturating_add(span.saturating_sub(line));
+                    let bottom = y.saturating_add(self.cell_height.saturating_sub(line));
+                    for (rx, ry, rw, rh) in [
+                        (x, y, span, line),
+                        (x, bottom, span, line),
+                        (x, y, line, self.cell_height),
+                        (right, y, line, self.cell_height),
+                    ] {
+                        draw_rect(pixels, width, height, rx, ry, rw, rh, cursor);
+                    }
+                }
+                Some(CursorShape::Block) => {
                     draw_cursor_block(pixels, width, height, x, y, span, self.cell_height, cursor)
                 }
-                CursorShape::Underline => draw_rect(
+                Some(CursorShape::Underline) => draw_rect(
                     pixels,
                     width,
                     height,
@@ -295,7 +310,7 @@ impl Renderer {
                     (self.cell_height / 10).clamp(2, 4),
                     cursor,
                 ),
-                CursorShape::Bar => draw_rect(
+                Some(CursorShape::Bar) => draw_rect(
                     pixels,
                     width,
                     height,

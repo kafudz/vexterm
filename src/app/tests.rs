@@ -1010,3 +1010,14 @@ fn cursor_style_names_map_to_terminal_shapes() {
         crate::terminal::CursorShape::Block
     );
 }
+
+#[test]
+fn a_click_without_drag_selects_nothing() {
+    use super::input::drag_selects;
+    // Motion inside the pressed cell is still a click.
+    assert!(!drag_selects(false, (4, 2), (4, 2)));
+    assert!(drag_selects(false, (4, 2), (5, 2)));
+    assert!(drag_selects(false, (4, 2), (4, 3)));
+    // Once a selection exists, dragging back to the start keeps it.
+    assert!(drag_selects(true, (4, 2), (4, 2)));
+}

@@ -365,8 +365,6 @@ impl ApplicationHandler<UiEvent> for VextermApp {
         if current.width != 0 && current.height != 0 && current != desired {
             let _ = window.request_inner_size(desired);
         }
-        let bg = self.renderer.frame_background();
-        Self::set_x11_background(&window, (bg.r, bg.g, bg.b));
         let mut surface = match Surface::new(&self.context, window.clone()) {
             Ok(surface) => surface,
             Err(error) => {
@@ -387,6 +385,7 @@ impl ApplicationHandler<UiEvent> for VextermApp {
         self.sync_size(size.width, size.height);
         self.surface = Some(surface);
         self.window = Some(window);
+        self.ensure_x11_configured();
         // Paint straight away instead of waiting for a queued redraw, so a
         // terminal started from a menu never shows an empty frame first.
         self.draw();
@@ -418,6 +417,7 @@ impl ApplicationHandler<UiEvent> for VextermApp {
                 event_loop.exit();
             }
             WindowEvent::Resized(size) => {
+                self.ensure_x11_configured();
                 // The window manager honored a resize (possibly our zoom
                 // request): this event supersedes any pending zoom re-sync.
                 self.zoom_resync = None;
@@ -544,6 +544,7 @@ impl ApplicationHandler<UiEvent> for VextermApp {
                 self.request_redraw();
             }
             WindowEvent::RedrawRequested => {
+                self.ensure_x11_configured();
                 self.draw();
                 let title = self.effective_title().to_owned();
                 if let Some(window) = &self.window {
@@ -561,6 +562,7 @@ impl ApplicationHandler<UiEvent> for VextermApp {
             WindowEvent::Occluded(true) => {}
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
+                self.renderer.set_focused(focused);
                 if focused {
                     // Workspace switches/restacks can re-expose the
                     // window without an Occluded flip (X11): force a

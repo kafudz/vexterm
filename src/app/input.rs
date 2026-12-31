@@ -188,7 +188,13 @@ impl VextermApp {
         };
         self.selection_anchor = (point.0, point.1 as isize);
         self.selection_active = self.selection_anchor;
-        self.selection = Some(self.selection_for_point(point));
+        // A plain click only arms a drag: selecting the pressed cell at once
+        // highlights it like a second cursor and overwrites PRIMARY on
+        // release. Word and line clicks select immediately.
+        self.selection = match self.selection_mode {
+            SelectionMode::Word | SelectionMode::Line => Some(self.selection_for_point(point)),
+            SelectionMode::Character | SelectionMode::Rectangular => None,
+        };
         self.selection_dragging = true;
         self.autoscroll_direction = None;
         self.request_redraw();
@@ -210,7 +216,11 @@ impl VextermApp {
             return;
         }
         let point = self.mouse_cell();
-        self.selection_active = (point.0, point.1 as isize);
+        let active = (point.0, point.1 as isize);
+        if !drag_selects(self.selection.is_some(), self.selection_anchor, active) {
+            return;
+        }
+        self.selection_active = active;
         self.selection = Some(self.selection_for_point(point));
         self.request_redraw();
     }
@@ -401,6 +411,12 @@ impl VextermApp {
             self.request_redraw();
         }
     }
+}
+
+/// Whether pointer motion during a press yields a selection: either one
+/// already exists, or the pointer has left the pressed cell.
+pub(super) fn drag_selects(selected: bool, anchor: (usize, isize), active: (usize, isize)) -> bool {
+    selected || active != anchor
 }
 
 pub(super) fn visible_selection_anchor(

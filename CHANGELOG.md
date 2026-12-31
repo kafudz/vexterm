@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: the window no longer blanks on every resize step on X11 (north-west bit gravity), and the window attributes are now applied reliably instead of being silently lost when they raced window creation.
+- Fixed: a click without a drag no longer highlights a cell like a second cursor or overwrites PRIMARY.
+- Changed: an unfocused window draws a hollow cursor.
+
 ## 0.3.11 (tag `v0.3.11`)
 
 - Rendering: powerline separators are anti-aliased; U+E0B4-E0B7 are true half ellipses; U+E0B1/E0B3 draw chevrons instead of crosses.

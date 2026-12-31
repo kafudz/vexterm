@@ -141,6 +141,8 @@ pub struct VextermApp {
     /// drag-resize events are coalesced to at most one sync per frame.
     last_sync: Instant,
     pending_resize: Option<(u32, u32)>,
+    /// Set once the X11 window attributes have been accepted.
+    x11_configured: bool,
     /// Transient alert title (dropped input, recovered panics, printer /
     /// paste failures) shown instead of the terminal's real title for a
     /// few seconds. Kept separate from `terminal.title()`: the child's
@@ -240,6 +242,7 @@ impl VextermApp {
             last_frame: Instant::now(),
             last_sync: Instant::now(),
             pending_resize: None,
+            x11_configured: false,
             title_alert: None,
             redraw_pending: false,
             blink_text_present: false,
@@ -267,31 +270,40 @@ impl VextermApp {
         }
     }
 
-    /// Makes X fill newly exposed window areas (e.g. when growing) with the
-    /// terminal background instead of uninitialised memory. No-op off X11.
-    fn set_x11_background(window: &Window, rgb: (u8, u8, u8)) {
+    /// Stops resize blinking on X11. By default a window has "forget" bit
+    /// gravity: every resize discards its whole contents and shows the bare
+    /// background until the next frame arrives. North-west gravity keeps the
+    /// old pixels in place, and the background pixel fills only the newly
+    /// exposed strips.
+    ///
+    /// Returns false if the server rejected the request so the caller can
+    /// retry: this uses its own connection, which can overtake winit's
+    /// window creation. True off X11, where there is nothing to do.
+    fn configure_x11_window(window: &Window, rgb: (u8, u8, u8)) -> bool {
         use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use x11rb::connection::Connection;
-        use x11rb::protocol::xproto::{ChangeWindowAttributesAux, ConnectionExt};
+        use x11rb::protocol::xproto::{ChangeWindowAttributesAux, ConnectionExt, Gravity};
 
         let Ok(handle) = window.window_handle() else {
-            return;
+            return false;
         };
         let id = match handle.as_raw() {
             RawWindowHandle::Xlib(h) => h.window as u32,
             RawWindowHandle::Xcb(h) => h.window.get(),
-            _ => return,
+            _ => return true,
         };
         let (r, g, b) = rgb;
         let pixel = (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
         let Ok((conn, _)) = x11rb::connect(None) else {
-            return;
+            return false;
         };
-        let _ = conn.change_window_attributes(
+        conn.change_window_attributes(
             id,
-            &ChangeWindowAttributesAux::new().background_pixel(pixel),
-        );
-        let _ = conn.flush();
+            &ChangeWindowAttributesAux::new()
+                .background_pixel(pixel)
+                .bit_gravity(Gravity::NORTH_WEST),
+        )
+        // Round trip, so a BadWindow is seen instead of dropped.
+        .is_ok_and(|cookie| cookie.check().is_ok())
     }
 
     /// FIX (CPU): coalesce output-driven redraws to the frame interval.
@@ -302,6 +314,17 @@ impl VextermApp {
         if self.last_frame.elapsed() >= Duration::from_millis(config::MIN_FRAME_INTERVAL_MS) {
             self.redraw_pending = false;
             self.request_redraw();
+        }
+    }
+
+    /// Applies the X11 window attributes if that has not succeeded yet.
+    pub(super) fn ensure_x11_configured(&mut self) {
+        if self.x11_configured {
+            return;
+        }
+        if let Some(window) = &self.window {
+            let bg = self.renderer.frame_background();
+            self.x11_configured = Self::configure_x11_window(window, (bg.r, bg.g, bg.b));
         }
     }
 
