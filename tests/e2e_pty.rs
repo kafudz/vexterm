@@ -125,11 +125,21 @@ fn binary_stays_alive_under_display() {
     let _ = child.wait();
 }
 
-fn session_proxy() -> Option<winit::event_loop::EventLoopProxy<vexterm::pty::UiEvent>> {
+/// Builds an event-loop proxy for PtySession. The EventLoop itself must
+/// stay alive for the session's lifetime: the reader thread posts
+/// `PtyOutputReady` through the proxy, and dropping the loop closes the
+/// channel, which makes the reader mark the output closed after the
+/// first chunk.
+fn session_proxy() -> Option<(
+    winit::event_loop::EventLoop<vexterm::pty::UiEvent>,
+    winit::event_loop::EventLoopProxy<vexterm::pty::UiEvent>,
+)> {
     use winit::platform::x11::EventLoopBuilderExtX11;
     let mut builder = winit::event_loop::EventLoop::<vexterm::pty::UiEvent>::with_user_event();
     builder.with_any_thread(true);
-    builder.build().ok()?.create_proxy().into()
+    let event_loop = builder.build().ok()?;
+    let proxy = event_loop.create_proxy();
+    Some((event_loop, proxy))
 }
 
 fn read_until<F: Fn(&[u8]) -> bool>(
@@ -160,7 +170,7 @@ fn pty_session_resize_updates_child_winsize() {
         eprintln!("skipping: no display for event-loop proxy");
         return;
     }
-    let Some(proxy) = session_proxy() else {
+    let Some((_event_loop, proxy)) = session_proxy() else {
         eprintln!("skipping: event loop unavailable");
         return;
     };
@@ -195,7 +205,7 @@ fn pty_session_io_log_records_child_output() {
         eprintln!("skipping: no display for event-loop proxy");
         return;
     }
-    let Some(proxy) = session_proxy() else {
+    let Some((_event_loop, proxy)) = session_proxy() else {
         eprintln!("skipping: event loop unavailable");
         return;
     };
