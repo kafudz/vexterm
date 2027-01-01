@@ -1,13 +1,11 @@
 # Changelog
 
-## 0.3.13 (tag `v0.3.13`)
+## Unreleased
 
+- Fixed: Hindi, Thai, Bengali, Tamil, Ethiopic and many other scripts no longer draw as tofu. A character the built-in font list does not cover is now looked up among the installed fonts through fontconfig and drawn within its cells. The packages now depend on `fontconfig`, `noto-fonts`, `noto-fonts-cjk` and `noto-fonts-emoji`.
 - Fixed: the window no longer blanks on every resize step on X11 (north-west bit gravity), and the window attributes are now applied reliably instead of being silently lost when they raced window creation.
 - Fixed: a click without a drag no longer highlights a cell like a second cursor or overwrites PRIMARY.
 - Changed: an unfocused window draws a hollow cursor.
-- Tests: fixed the PTY resize/io-log test helper dropping its winit
-  EventLoop, which closed the proxy channel and starved the reader thread
-  after the first chunk.
 
 ## 0.3.11 (tag `v0.3.11`)
 

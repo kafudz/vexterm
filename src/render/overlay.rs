@@ -50,7 +50,19 @@ impl Renderer {
                     width: span,
                     height: cell_height,
                 };
-                let shaped = grapheme.chars().count() > 1
+                let shaped = self.draw_fallback_cluster(
+                    grapheme,
+                    ShapedRenderTarget {
+                        bounds,
+                        pixels: &mut *pixels,
+                        width,
+                        height,
+                        color: foreground,
+                        italic: false,
+                        bold: false,
+                        baseline_offset,
+                    },
+                ) || grapheme.chars().count() > 1
                     && self.draw_shaped_cluster(
                         grapheme,
                         ShapedRenderTarget {

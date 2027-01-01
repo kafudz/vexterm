@@ -206,6 +206,13 @@ pub const SYMBOL_FONT_CANDIDATES: &[&str] = &[
     "/usr/share/fonts/noto/NotoNaskhArabic-Regular.ttf",
 ];
 
+/// Bounds for the on-demand system font fallback.
+pub const MAX_FALLBACK_FACES: usize = 64;
+pub const MAX_FALLBACK_FONT_BYTES: u64 = 96 * 1024 * 1024;
+pub const MAX_FALLBACK_ATTEMPTS: usize = 4;
+pub const MAX_FALLBACK_MISSES: usize = 4096;
+pub const MAX_FONT_LIST_BYTES: u64 = 16 * 1024 * 1024;
+
 pub const FONT_SEARCH_DIRS: &[&str] = &[
     "/usr/share/fonts/nerd-fonts",
     "/usr/share/fonts/truetype/nerd-fonts",

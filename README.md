@@ -33,6 +33,12 @@ Environment: `VEXTERM_FONT`, `VEXTERM_BOLD_FONT`, `VEXTERM_FALLBACK_FONTS`,
 `VEXTERM_CJK_FONT` / `VEXTERM_CJK_REGION`, `VEXTERM_COLOR_EMOJI_FONT`,
 `VEXTERM_OSC52` (`write`/`read-write`, off by default).
 
+Other scripts: a character the fonts above lack is looked up among the installed
+fonts with fontconfig (`fc-list`), so coverage follows what is installed. Arch:
+`noto-fonts noto-fonts-cjk noto-fonts-emoji`; Debian/Ubuntu: `fontconfig
+fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji`. Arabic letters are not
+yet joined into their cursive forms.
+
 Keys: copy/paste `Ctrl+Shift+C/V`, `Shift+Insert` / `Ctrl+Shift+Y` (PRIMARY),
 middle-click paste (PRIMARY), mouse select (double-click word, triple-click
 line), `Alt`+drag or `Ctrl+Shift`+drag block selection, `Shift+PgUp/PgDn`

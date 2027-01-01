@@ -76,7 +76,31 @@ impl Renderer {
                     false
                 };
 
-            if !special_rendered && !color_emoji_rendered {
+            let fallback_rendered =
+                !special_rendered && !color_emoji_rendered && !cell.ch.is_ascii() && {
+                    let mut cluster = String::from(cell.ch);
+                    cluster.extend(
+                        cell.grapheme_tail()
+                            .iter()
+                            .copied()
+                            .filter(|ch| !is_bidi_control(*ch)),
+                    );
+                    self.draw_fallback_cluster(
+                        &cluster,
+                        ShapedRenderTarget {
+                            bounds,
+                            pixels: &mut *pixels,
+                            width,
+                            height,
+                            color: fg,
+                            italic: style.italic,
+                            bold: style.bold,
+                            baseline_offset,
+                        },
+                    )
+                };
+
+            if !special_rendered && !color_emoji_rendered && !fallback_rendered {
                 let has_drawable_tail = cell.grapheme_tail().iter().any(|ch| !is_bidi_control(*ch));
                 let shaped = if !has_drawable_tail {
                     false

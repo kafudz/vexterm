@@ -15,12 +15,10 @@ arch=('x86_64' 'aarch64')
 url='https://github.com/kafudz/vexterm'
 license=('MIT')
 conflicts=('strust')
-depends=('gcc-libs' 'glibc' 'libxkbcommon' 'wayland' 'libx11' 'libxcb' 'ttf-dejavu')
+depends=('gcc-libs' 'glibc' 'libxkbcommon' 'wayland' 'libx11' 'libxcb' 'ttf-dejavu'
+         'fontconfig' 'noto-fonts' 'noto-fonts-cjk' 'noto-fonts-emoji')
 makedepends=('cargo' 'ncurses')
 optdepends=('ttf-jetbrains-mono-nerd: default primary font (JetBrainsMono Nerd Font Mono)'
-            'fontconfig: resolve font names given to -f'
-            'noto-fonts-emoji: color emoji glyph coverage'
-            'noto-fonts-cjk: full Pan-CJK fallback glyph coverage (about 299 MiB installed)'
             'adobe-source-han-sans-cn-fonts: Simplified Chinese fallback glyphs'
             'adobe-source-han-sans-jp-fonts: Japanese fallback glyphs'
             'adobe-source-han-sans-kr-fonts: Korean fallback glyphs'

@@ -60,7 +60,9 @@ impl Renderer {
             self.profile.shaped_misses = self.profile.shaped_misses.saturating_add(1);
         }
 
-        for face_index in 0..self.fonts.len() {
+        // Runs are stretched over the cell grid, which only suits the fixed
+        // candidate faces; on-demand faces are drawn cell by cell.
+        for face_index in 0..self.fallback.base_faces.min(self.fonts.len()) {
             let data = Arc::clone(&self.fonts[face_index].data);
             let Some(face) = rustybuzz::Face::from_slice(&data, 0) else {
                 continue;
@@ -500,6 +502,7 @@ impl Renderer {
             {
                 self.profile.glyph_misses = self.profile.glyph_misses.saturating_add(1);
             }
+            self.ensure_glyph_coverage(ch);
             let face_index = self
                 .fonts
                 .iter()

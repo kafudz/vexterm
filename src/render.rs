@@ -26,6 +26,7 @@ mod bidi;
 mod cell;
 mod colr;
 mod draw;
+mod fallback;
 mod font;
 mod frame;
 mod glyphs;
@@ -308,6 +309,7 @@ pub struct Renderer {
     bold_italic_font: Option<FontFace>,
     color_emoji_fonts: Vec<ColorEmojiFace>,
     cjk_font: Option<CjkFontFace>,
+    fallback: fallback::Fallback,
     cjk_glyph_cache: HashMap<char, GlyphBitmap>,
     cjk_glyph_cache_order: VecDeque<char>,
     cjk_glyph_cache_bytes: usize,
@@ -433,6 +435,7 @@ impl Renderer {
             eprintln!("vexterm: italic font: {}", face.path.display());
         }
 
+        let base_faces = fonts.len();
         Ok(Self {
             palette: [None; COLOR_SLOTS],
             fonts,
@@ -442,6 +445,7 @@ impl Renderer {
             focused: true,
             color_emoji_fonts,
             cjk_font,
+            fallback: fallback::Fallback::new(base_faces),
             cjk_glyph_cache: HashMap::with_capacity(config::MAX_CJK_GLYPH_CACHE_ENTRIES),
             cjk_glyph_cache_order: VecDeque::with_capacity(config::MAX_CJK_GLYPH_CACHE_ENTRIES),
             cjk_glyph_cache_bytes: 0,
@@ -559,11 +563,17 @@ impl Renderer {
         logical_size: f32,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let raster_request = logical_size * self.scale as f32;
-        let paths: Vec<PathBuf> = self.fonts.iter().map(|face| face.path.clone()).collect();
+        let paths: Vec<PathBuf> = self
+            .fonts
+            .iter()
+            .take(self.fallback.base_faces)
+            .map(|face| face.path.clone())
+            .collect();
         let (fonts, cell_width, cell_height, baseline_offset) = load_fonts(&paths, raster_request)?;
         self.raster_size = fonts.first().map_or(raster_request, |primary| {
             snapped_raster_size(&primary.font, raster_request)
         });
+        self.fallback.reset(fonts.len());
         self.fonts = fonts;
         self.cell_width = cell_width;
         self.cell_height = cell_height;
