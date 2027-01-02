@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.14 (tag `v0.3.14`)
 
 - Fixed: Hindi, Thai, Bengali, Tamil, Ethiopic and many other scripts no longer draw as tofu. A character the built-in font list does not cover is now looked up among the installed fonts through fontconfig and drawn within its cells. The packages now depend on `fontconfig`, `noto-fonts`, `noto-fonts-cjk` and `noto-fonts-emoji`.
 
