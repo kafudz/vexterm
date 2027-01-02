@@ -64,7 +64,8 @@ jobs:
           # build deps + the PKGBUILD's runtime depends.
           pacman -Syu --noconfirm --needed \
             base-devel cargo git ncurses rustup sudo \
-            gcc-libs glibc libxkbcommon wayland libx11 libxcb ttf-dejavu
+            gcc-libs glibc libxkbcommon wayland libx11 libxcb ttf-dejavu \
+            fontconfig noto-fonts noto-fonts-cjk noto-fonts-emoji
           # The PKGBUILD sets RUSTUP_TOOLCHAIN=stable; rustup in the
           # container ships a default toolchain already.
 
