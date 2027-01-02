@@ -3,9 +3,6 @@
 ## Unreleased
 
 - Fixed: Hindi, Thai, Bengali, Tamil, Ethiopic and many other scripts no longer draw as tofu. A character the built-in font list does not cover is now looked up among the installed fonts through fontconfig and drawn within its cells. The packages now depend on `fontconfig`, `noto-fonts`, `noto-fonts-cjk` and `noto-fonts-emoji`.
-- Fixed: the window no longer blanks on every resize step on X11 (north-west bit gravity), and the window attributes are now applied reliably instead of being silently lost when they raced window creation.
-- Fixed: a click without a drag no longer highlights a cell like a second cursor or overwrites PRIMARY.
-- Changed: an unfocused window draws a hollow cursor.
 
 ## 0.3.11 (tag `v0.3.11`)
 
